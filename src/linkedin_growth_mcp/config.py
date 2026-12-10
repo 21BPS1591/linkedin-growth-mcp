@@ -45,6 +45,11 @@ class Config:
     engage_per_run: int = 1  # most comments in one browser session
     engage_gap_minutes: int = 60  # minutes between one posted comment and the next
     engage_hours: tuple[int, int] = (7, 23)  # sessions only start in this local hour window
+    replies: bool = True  # read replies to the owner's comments on other people's posts, record them, and answer when it is worth it (live mode only)
+    replies_daily_cap: int = 8  # most replies sent per day
+    replies_per_run: int = 2  # most replies in one browser session
+    replies_max_turns: int = 4  # most replies the owner sends in one thread before it is closed
+    replies_check_minutes: int = 20  # minimum gap between two looks at the notifications
     comment_watch_hours: int = 36  # how long after publishing a post is checked for new comments
     comment_check_minutes: int = 120  # minimum gap between two comment checks (each one costs a browser page)
     # One Gemini key per kind of work, so one key's quota is never spent on another's job. The account fields only record
@@ -205,6 +210,11 @@ def load_config() -> Config:
         engage_daily_cap=int(_env("ENGAGE_DAILY_CAP", "6")),
         engage_per_run=int(_env("ENGAGE_PER_RUN", "1")),
         engage_gap_minutes=int(_env("ENGAGE_GAP_MINUTES", "60")),
+        replies=_env("REPLIES", "true").lower() in ("1", "true", "yes", "on"),
+        replies_daily_cap=int(_env("REPLIES_DAILY_CAP", "8")),
+        replies_per_run=int(_env("REPLIES_PER_RUN", "2")),
+        replies_max_turns=int(_env("REPLIES_MAX_TURNS", "4")),
+        replies_check_minutes=int(_env("REPLIES_CHECK_MINUTES", "20")),
         comment_watch_hours=int(_env("COMMENT_WATCH_HOURS", "36")),
         comment_check_minutes=int(_env("COMMENT_CHECK_MINUTES", "120")),
     )

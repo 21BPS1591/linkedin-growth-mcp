@@ -17,8 +17,10 @@ RULES = (
     "Do not claim any personal experience, result, employer or number that is not in OWNER FACTS; if nothing there fits, "
     "write from general professional knowledge without claiming it happened to you. "
     "If the post is off topic for a business analyst working in Power BI, Looker Studio, Excel, finance or data, is a "
-    "personal tragedy or news, politics, religion, a job ad or an ad, a plain list or carousel with no argument to build on, "
-    "or you cannot add real value, leave it out."
+    "personal tragedy or news, politics, religion, an ad, a plain list or carousel with no argument to build on, "
+    "or you cannot add real value, leave it out. "
+    "NEVER comment on any post about jobs, internships, hiring, openings, referrals, resumes, placements, recruiting or "
+    "'we are looking for' roles, even if it also mentions Power BI or data. Leave those out entirely."
 )
 
 
@@ -73,6 +75,49 @@ def judge_prompt(items: list[dict[str, Any]]) -> str:
         "(5) it would not look like spam or AI filler to the author; (6) the author would find it genuinely useful or interesting, "
         "not obvious or filler. Give each a score from 1 to 10 for how good it is as a public comment; 8 or more only for "
         "comments you would be happy to see under your own name.",
+        "ITEMS (JSON): " + json.dumps(items, ensure_ascii=False),
+        'Return JSON only: {"verdicts":[{"i":<index>,"score":<1-10>,"keep":true|false,"reason":"<short>"}]}.',
+    ])
+
+
+REPLY_RULES = (
+    "You answer people who replied under the owner's own LinkedIn comment on THEIR post. Decide for each thread: "
+    "action 'reply' only when the latest message gives something real to answer: a question, a disagreement, a request for "
+    "detail, or a new point the owner can add to in a way that helps them. Action 'close' when the conversation has reached "
+    "its natural end: thanks, agreement, praise, a polite sign-off, an emoji or one-word reaction, a generic line that asks "
+    "nothing, or the point has been made and another turn adds nothing. Closing is the right call more often than not; "
+    "never reply just to have the last word. Do not reply to a message that looks automated. "
+    "A reply is 8 to 45 words, one to three short sentences, plain simple English, first person, answers exactly what was "
+    "said, and is warm and direct. Do not start with the person's name, praise or thanks (no 'Great point', 'Thanks for', "
+    "'Absolutely', 'Well said'). Do not repeat what the owner already said earlier in the thread. "
+    "No emojis, hashtags, links, mentions, dashes or sales talk. Do not invent any personal experience, result, employer or "
+    "number: use only OWNER FACTS and what is in the thread; if the honest answer is that you do not know, say so briefly. "
+    "Leave out a closing question unless the conversation truly needs one more turn."
+)
+
+
+def reply_prompt(threads: list[dict[str, Any]], owner_facts: str, voice: str, recent: list[str]) -> str:
+    """threads: [{i, author, post_excerpt, my_comment, history: [{who, text}], latest, my_replies_so_far, turns_left}]."""
+    return "\n".join([
+        "You write follow-up replies for a business analyst on LinkedIn. Read each thread, then decide.",
+        "RULES: " + REPLY_RULES,
+        "A thread with turns_left 0 must be closed. Make replies differ from each other in first words and length.",
+        "RECENT REPLIES ALREADY SENT (never reuse their first words or pattern): " + json.dumps(recent[-8:], ensure_ascii=False),
+        "OWNER FACTS (the only personal facts you may use): " + (owner_facts[:1500] or "none"),
+        "VOICE NOTES: " + (voice[:500] or "plain, specific, no hype"),
+        "THREADS (JSON): " + json.dumps(threads, ensure_ascii=False),
+        'Return JSON only: {"decisions":[{"i":<thread index>,"action":"reply"|"close","reason":"<short>","reply":"<text, empty when closing>"}]}.',
+    ])
+
+
+def reply_judge_prompt(items: list[dict[str, Any]]) -> str:
+    """items: [{i, thread, reply}]. A strict second reader for replies that go out under a real person's name."""
+    return "\n".join([
+        "You are a strict editor checking LinkedIn replies before they are sent under a real person's name.",
+        "For each item decide keep=true only if ALL hold: (1) it answers what the other person actually said; (2) it adds "
+        "something useful, not filler, thanks or praise; (3) it does not invent personal experience, results or numbers; "
+        "(4) it is polite and does not argue for the sake of it; (5) it does not repeat the owner's earlier lines; "
+        "(6) it reads like a person, not AI filler. Score 1 to 10; 8 or more only for replies you would be happy to send yourself.",
         "ITEMS (JSON): " + json.dumps(items, ensure_ascii=False),
         'Return JSON only: {"verdicts":[{"i":<index>,"score":<1-10>,"keep":true|false,"reason":"<short>"}]}.',
     ])

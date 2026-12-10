@@ -1013,6 +1013,135 @@ class Autopilot:
                 self._alert("engage_failing", "Comment automation is failing to post", "It keeps retrying every 10 minutes; see engage_run in the log.")
         return res
 
+    def replies_if_due(self, dry_run: bool = False, force: bool = False) -> dict[str, Any] | None:
+        """Record replies to the owner's comments on other people's posts, and answer them until the conversation is done.
+
+        Live mode only. Looks at the LinkedIn notifications at most every `replies_check_minutes`. Every reply is stored
+        (table comment_replies). For each thread the model decides: answer, or close because the exchange reached its natural
+        end (thanks, agreement, a sign-off). An answer is checked by the rules and a second editor before it is sent; a thread
+        is closed after `replies_max_turns` replies from the owner. A new reply in the same thread starts the loop again."""
+        from .linkedin import replies
+        from .linkedin.browser import LoginExpired
+        from .linkedin.engage import MIN_JUDGE_SCORE
+        from .strategy import commenting
+
+        cfg, st = self.cfg, self.store
+        now = datetime.now()
+        if not force and (not cfg.replies or self.mode() != "live"
+                          or not (cfg.engage_hours[0] <= now.hour < cfg.engage_hours[1])):
+            return None
+        if not self._key_ready("insights"):
+            return None
+        if not force and time.time() - float(st.get_kv("replies_last_run", 0)) < cfg.replies_check_minutes * 60:
+            return None
+        st.set_kv("replies_last_run", time.time())
+        try:
+            st.bump_usage("reply_page", 40)  # looks at the notifications per day, apart from the other page caps
+        except RuntimeError:
+            return None
+        profile = (st.get_kv("profile", {}) or {}).get("raw_text", "")
+        owner = profile.strip().splitlines()[0].strip() if profile.strip() else ""
+        banned = st.get_kv("banned_terms", []) or []
+        voice = json.dumps((st.get_kv("voice_fingerprint", {}) or {}).get("notes", ""))
+        facts = st.get_kv("story_bank", "") or ""
+
+        def thread_item(i: int, row: Any) -> dict[str, Any]:
+            rows = st.thread_replies(row["comment_urn"])
+            history: list[dict[str, str]] = []
+            for r in rows:
+                if r["reply_urn"] == row["reply_urn"]:
+                    break
+                history.append({"who": r["author"], "text": r["reply_text"]})
+                if r["my_reply"]:
+                    history.append({"who": "owner", "text": r["my_reply"]})
+            mine = sum(1 for r in rows if r["status"] == "answered")
+            return {"i": i, "author": row["author"], "post_excerpt": (row["post_text"] or "")[:600],
+                    "my_comment": next((r["my_comment"] for r in rows if r["my_comment"]), "") or "(not captured)",
+                    "earlier_in_thread": history, "latest": row["reply_text"], "owner_replies_so_far": mine,
+                    "turns_left": max(cfg.replies_max_turns - mine, 0)}
+
+        def triage(found: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
+            for n in found:
+                if st.add_incoming_reply(n):
+                    st.add_log("reply_received", f"{n['author']} replied under your comment: {n['reply_text'][:200]}", step="replies")
+                elif n.get("my_comment"):
+                    st.update_reply(n["reply_urn"], my_comment=n["my_comment"])
+            if dry_run:
+                return []
+            pending = list(st.replies_with_status("new", "failed", max_attempts=3))
+            newest: dict[str, Any] = {}
+            for row in pending:  # one decision per thread: the newest unanswered message; older ones are covered by it
+                if row["comment_urn"] in newest:
+                    st.update_reply(newest[row["comment_urn"]]["reply_urn"], status="closed", reason="superseded by a newer reply")
+                newest[row["comment_urn"]] = row
+            todo = []
+            for row in newest.values():
+                if thread_item(0, row)["turns_left"] <= 0:
+                    st.update_reply(row["reply_urn"], status="closed", reason=f"thread reached {cfg.replies_max_turns} replies from you")
+                else:
+                    todo.append(row)
+            left = cfg.replies_daily_cap - st.usage_today("reply_sent")
+            if not todo or left <= 0:
+                return []
+            items = [thread_item(i, r) for i, r in enumerate(todo)]
+            sent = [r["my_reply"] for r in st.conn.execute(
+                "SELECT my_reply FROM comment_replies WHERE my_reply IS NOT NULL ORDER BY replied_at DESC LIMIT 12").fetchall()]
+            raw = self.svc.text._json(commenting.reply_prompt(items, facts, voice, sent))
+            drafted = []
+            for d in (raw.get("decisions") or []):
+                try:
+                    row = todo[int(d["i"])]
+                except (KeyError, ValueError, IndexError, TypeError):
+                    continue
+                if str(d.get("action", "")).lower() != "reply":
+                    st.update_reply(row["reply_urn"], status="closed", reason=str(d.get("reason", "conversation concluded"))[:200])
+                    st.add_log("reply_closed", f"{row['author']}: {str(d.get('reason', ''))[:160]}", step="replies")
+                    continue
+                text = replies.tidy_reply(str(d.get("reply", "")))
+                why = replies.reply_problems(text, banned, sent)
+                if why:
+                    st.update_reply(row["reply_urn"], attempts=row["attempts"] + 1)
+                    st.add_log("reply_rejected", f"{row['author']}: {'; '.join(why)}: {text[:120]}", step="replies")
+                    continue
+                drafted.append((int(d["i"]), row, text))
+            if not drafted:
+                return []
+            verdicts = self.svc.text._json(commenting.reply_judge_prompt(
+                [{"i": i, "thread": items[i], "reply": t} for i, _, t in drafted]))
+            keep = {int(v["i"]): v for v in (verdicts.get("verdicts") or []) if str(v.get("i", "")).lstrip("-").isdigit()}
+            plan = []
+            for i, row, text in drafted:
+                v = keep.get(i)
+                try:
+                    score = float(v.get("score", 0)) if v else 0
+                except (TypeError, ValueError):
+                    score = 0
+                if v and v.get("keep") is True and score >= MIN_JUDGE_SCORE:
+                    plan.append((dict(row), text))
+                else:
+                    st.update_reply(row["reply_urn"], attempts=row["attempts"] + 1)
+                    st.add_log("reply_rejected", f"{row['author']}: editor said no ({(v or {}).get('reason', 'no verdict')}): {text[:120]}", step="replies")
+            return plan[:left]
+
+        def on_sent(n: dict[str, Any], text: str, ok: bool) -> None:
+            if ok:
+                st.update_reply(n["reply_urn"], status="answered", my_reply=text, replied_at=time.time())
+                st.bump_usage("reply_sent", cfg.replies_daily_cap)
+                st.add_log("reply_sent", f"to {n['author']}: {text}", step="replies")
+            else:
+                st.update_reply(n["reply_urn"], status="failed", attempts=n["attempts"] + 1)
+                st.add_log("reply_failed", f"could not reply to {n['author']}", step="replies")
+
+        try:
+            res = asyncio.run(replies.run_session(self.svc.browser, owner, triage, cfg.replies_per_run, on_sent, dry_run=dry_run))
+        except LoginExpired as e:
+            self._alert("session_expired", "LinkedIn browser login expired", str(e))
+            return {"action": "login_expired"}
+        if not dry_run and (res["found"] or res["planned"]):
+            st.add_log("reply_run", f"{res['found']} replies on the notifications page, {res['planned']} to answer, {res['sent']} sent, "
+                       f"{res['failed']} failed" + (f" ({res['error']})" if res.get("error") else ""), step="replies")
+        return res
+
     def watch_comments(self) -> dict[str, Any] | None:
         """Score the conversation under the newest young post: comment quality, and how well the owner replied.
 
@@ -1167,13 +1296,17 @@ class Autopilot:
         bank = (self.store.get_kv("story_bank", "") or "").strip()
         ints = self.store.get_kv("interests") or {}
         titles = {i["title"] for i in self.store.list_ideas()}
-        recent = [i["title"] for i in self.store.list_ideas(status="published")][-8:]
+        recent = [i["title"] for i in self.store.list_ideas(status="published")][-20:]
         prompt = (
             "Propose 6 to 8 LinkedIn post ideas for this analyst. Audience priority: (1) recruiters, hiring managers and analyst "
             "peers; (2) college students and freshers wanting analyst jobs. Series allowed: "
             f"{sorted(allowed - {'ipo'})} ('career' = advice for freshers from the owner's own experience; 'story' = a real "
             "work story; 'bi_features' = Power BI / Looker Studio; 'ai' = AI tools for analysts). Spread across series; at least "
-            "2 for 'career'. Each idea must be buildable from the STORY BANK or from widely documented facts: never assume a "
+            "2 for 'career'. VARIETY RULE: at most ONE idea may be about the owner's own projects (expense app, 24-hour pipeline, "
+            "scholarship reporting, internships); the others must teach something general and new: a specific DAX, SQL, Excel or Power "
+            "BI technique, a finance or business concept explained through data, a common analyst mistake, a tool comparison, an "
+            "industry or AI-tool development, or career advice that does not retell a project. Each idea needs an angle clearly "
+            "different from every title already posted. Each idea must be buildable from the STORY BANK or from widely documented facts: never assume a "
             "number, employer detail or result that is not in the bank. No dashes, no links, no names of people. "
             "Return JSON: {\"ideas\": [{\"series\": str, \"title\": str (max 100 chars), \"brief\": str (1-2 sentences: the angle "
             "and which bank facts to use)}]}."

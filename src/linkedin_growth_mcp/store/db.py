@@ -56,6 +56,23 @@ CREATE TABLE IF NOT EXISTS conversation_quality (
     reply_quality REAL,
     detail TEXT NOT NULL
 );
+-- Replies other people leave under the owner's comments on THEIR posts, and what the owner answered. One row per incoming reply.
+CREATE TABLE IF NOT EXISTS comment_replies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reply_urn TEXT NOT NULL UNIQUE,
+    comment_urn TEXT NOT NULL,
+    author TEXT NOT NULL,
+    reply_text TEXT NOT NULL,
+    my_comment TEXT NOT NULL DEFAULT '',
+    post_text TEXT NOT NULL DEFAULT '',
+    href TEXT NOT NULL DEFAULT '',
+    seen_at REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'new',   -- new | answered | closed | failed
+    my_reply TEXT,
+    reason TEXT,
+    replied_at REAL,
+    attempts INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS post_tags (
     post_id INTEGER NOT NULL REFERENCES posts(id),
     tag TEXT NOT NULL,
@@ -638,6 +655,36 @@ class Store:
 
     def recent_feedback(self, limit: int = 10) -> list[sqlite3.Row]:
         return self.conn.execute("SELECT * FROM post_feedback ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    # --- replies to the owner's comments on other people's posts ---
+    def reply_known(self, reply_urn: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM comment_replies WHERE reply_urn=?", (reply_urn,)).fetchone() is not None
+
+    def add_incoming_reply(self, n: dict[str, Any]) -> bool:
+        """Record one incoming reply. False when it was already recorded."""
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO comment_replies(reply_urn,comment_urn,author,reply_text,my_comment,post_text,href,seen_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (n["reply_urn"], n["comment_urn"], n["author"], n["reply_text"], n.get("my_comment", ""), n.get("post_text", "")[:3000],
+             n.get("href", ""), time.time()))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def replies_with_status(self, *statuses: str, max_attempts: int = 99) -> list[sqlite3.Row]:
+        marks = ",".join("?" * len(statuses))
+        return self.conn.execute(
+            f"SELECT * FROM comment_replies WHERE status IN ({marks}) AND attempts<? ORDER BY seen_at", (*statuses, max_attempts)).fetchall()
+
+    def thread_replies(self, comment_urn: str) -> list[sqlite3.Row]:
+        """Every recorded exchange in one thread (one comment of the owner), oldest first."""
+        return self.conn.execute("SELECT * FROM comment_replies WHERE comment_urn=? ORDER BY seen_at, id", (comment_urn,)).fetchall()
+
+    def update_reply(self, reply_urn: str, **fields: Any) -> None:
+        allowed = {"status", "my_reply", "reason", "replied_at", "my_comment", "attempts"}
+        sets = {k: v for k, v in fields.items() if k in allowed}
+        if sets:
+            self.conn.execute(f"UPDATE comment_replies SET {', '.join(k + '=?' for k in sets)} WHERE reply_urn=?", (*sets.values(), reply_urn))
+            self.conn.commit()
 
     # --- autopilot log ---
     def add_log(self, action: str, detail: str = "", ipo_id: int | None = None, step: str | None = None,

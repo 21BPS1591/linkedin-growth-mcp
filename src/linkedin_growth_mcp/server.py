@@ -426,6 +426,13 @@ async def _serve_http(host: str, port: int) -> None:
     sched.add_job(_engage, "interval", minutes=5, id="engage", max_instances=1, coalesce=True,
                   next_run_time=datetime.now() + timedelta(seconds=60))
 
+    async def _replies():
+        await asyncio.to_thread(svc.autopilot.replies_if_due)
+
+    # replies to the owner's comments: look at the notifications every 5 minutes; the spacing is enforced inside
+    sched.add_job(_replies, "interval", minutes=5, id="replies", max_instances=1, coalesce=True,
+                  next_run_time=datetime.now() + timedelta(seconds=150))
+
     async def _scheduled():
         await asyncio.to_thread(svc.autopilot.publish_scheduled)
 

@@ -40,7 +40,13 @@ AUTHOR_COOLDOWN_DAYS = 7
 _AGE = re.compile(r"^(\d+)\s*(m|h|d|w|mo|yr)\b", re.IGNORECASE)
 _DEGREE = re.compile(r"•\s*(1st|2nd|3rd\+?)")
 _SKIP_POST = re.compile(
-    r"\b(hiring|we are looking for|apply (now|here)|job opening|vacancy|giveaway|webinar|register (now|here)|"
+    r"\b(hiring|hire|we'?re looking for|we are looking for|looking for (a|an|our|talented|passionate|motivated)|"
+    r"interns?\b|internships?|fresher jobs?|freshers? (hiring|opening|role|drive)|jobs?|job (alert|opening|opportunit|post|update|search)|"
+    r"vacanc|openings?|open (roles?|positions?)|positions? (open|available)|walk-?in|referrals?|refer (me|someone|a friend)|"
+    r"(send|share|drop|email|mail|dm) (me )?(your |ur )?(cv|resume|resumes|profile)|"
+    r"apply (now|here|via|at|on|through|below|using|today|by)|applications? (are )?(open|close|invited)|"
+    r"stipend|ctc|lpa|careers? (page|portal|opportunit)|join (our|my) team|"
+    r"giveaway|webinar|register (now|here)|"
     r"comment (below )?to (get|receive)|dm me|link in (the )?comments?|course|bootcamp|rest in peace|RIP|passed away|"
     r"condolence|layoff|laid off|election|politic|religio)\w*", re.IGNORECASE)
 _SKIP_AUTHOR = re.compile(r"recruit|talent acquisition|hr|hiring|staffing|headhunt|career coach|placement", re.IGNORECASE)

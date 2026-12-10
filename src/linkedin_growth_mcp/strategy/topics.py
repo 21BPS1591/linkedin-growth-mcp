@@ -35,11 +35,29 @@ def rank_groups(counts_7d: dict[str, int], perf: dict[str, float], days_since: d
     return sorted(groups, key=lambda g: (-score(g), g))
 
 
+_STOP = frozenset("what that this with from your have into more than when does about over just like why how the and for are you not who".split())
+# the owner's few projects: a profile full of posts about only these reads as one-note
+PROJECT_RE = re.compile(r"expense|receipt|scholarship|24 hours?|10 minutes|98 ?%|98 percent|pipeline|autopilot|physicswallah|sim advisory|intellimark", re.I)
+MAX_PROJECT_IDEAS = 1   # per batch of new ideas
+SIMILAR_AT = 0.4        # word overlap (Jaccard) at which a new idea counts as a repeat of an old one
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]{4,}", text.lower()) if w not in _STOP}
+
+
+def too_similar(text: str, others: list[str]) -> bool:
+    a = _words(text)
+    return bool(a) and any(len(a & b) / len(a | b) >= SIMILAR_AT for b in map(_words, others) if b)
+
+
 def clean_ideas(raw: Any, allowed: set[str], existing_titles: set[str], banned_hit, limit: int = 8) -> list[dict[str, str]]:
-    """Validate model-proposed ideas: allowed series, unique title, no dashes, no banned term, sane length."""
+    """Validate model-proposed ideas: allowed series, unique and not a near-repeat title, no dashes, no banned term, sane length,
+    and at most MAX_PROJECT_IDEAS per batch about the owner's own projects."""
     items = raw.get("ideas") if isinstance(raw, dict) else raw
     out: list[dict[str, str]] = []
     seen = {t.lower() for t in existing_titles}
+    project_n = 0
     for it in items or []:
         if not isinstance(it, dict):
             continue
@@ -50,6 +68,12 @@ def clean_ideas(raw: Any, allowed: set[str], existing_titles: set[str], banned_h
             continue
         if banned_hit(title + " " + brief) or re.search(r"https?://|@\w", title + brief):
             continue
+        if too_similar(title, list(seen) + [o["title"] for o in out]):
+            continue
+        if PROJECT_RE.search(title + " " + brief):
+            if project_n >= MAX_PROJECT_IDEAS:
+                continue
+            project_n += 1
         seen.add(title.lower())
         out.append({"series": series, "title": title, "brief": brief})
         if len(out) >= limit:

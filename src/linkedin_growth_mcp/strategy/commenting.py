@@ -16,7 +16,7 @@ RULES = (
     "No emojis, hashtags, links, mentions, dashes, or sales talk. No 'As a ...'. Do not just agree. "
     "Do not claim any personal experience, result, employer or number that is not in OWNER FACTS; if nothing there fits, "
     "write from general professional knowledge without claiming it happened to you. "
-    "If the post is off topic for a business analyst working in Power BI, Looker Studio, Excel, finance or data, is a "
+    "If the post is off topic for a business analyst working in Power BI, Looker Studio, Excel, finance, data, fintech, payments or product analytics, is a "
     "personal tragedy or news, politics, religion, an ad, a plain list or carousel with no argument to build on, "
     "or you cannot add real value, leave it out. "
     "NEVER comment on any post about jobs, internships, hiring, openings, referrals, resumes, placements, recruiting or "

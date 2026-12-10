@@ -159,6 +159,11 @@ class GeminiText:
                    "This topic has no verified facts: never claim personal experience, results or numbers about the author's own "
                    "work (no 'I recently...', 'cut my time by half') unless the BRIEF states it. Teach from widely documented "
                    "behaviour and write from the reader's point of view. ")
+                + ("This is an OUTSIDE ANALYST post about a fintech or payments topic, built only from the FACTS above, which are public. "
+                   "Never say or imply the author works at, or has inside data from, any company named. Use phrases like 'publicly', "
+                   "'from the outside', 'what I would track'. Structure it as: the one metric or flow that matters, where it can break, "
+                   "and what an analyst would measure about it. Plain words, no jargon pile-up. No investment advice. "
+                   if idea.get("series") in ("fintech", "product_breakdown") else "")
                 + "For stocks/IPOs: education and analysis only, no buy/sell/hold "
                 "advice or price targets, label GMP as unofficial, and end with a one-line 'not investment advice' note.\n\n"
             )

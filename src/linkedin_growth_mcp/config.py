@@ -33,7 +33,7 @@ class Config:
     attach_images: bool = False  # IPO posts are text-only unless this is on
     auto_experiments: bool = True  # after 2026-11-04 the autopilot runs, judges and keeps/reverts format experiments itself
     gemini_draft_model: str = ""  # model for post drafting; empty = same as gemini_text_model
-    pillar_series: tuple[str, ...] = ("story", "bi_features", "career", "ai")  # non-IPO topics allowed to auto-post; add one at a time after reviewing results
+    pillar_series: tuple[str, ...] = ("story", "bi_features", "career", "ai", "fintech", "product_breakdown")  # non-IPO topics allowed to auto-post; add one at a time after reviewing results
     post_hours: tuple[int, ...] = (9,)  # candidate posting hours; more than one turns on the posting-time bandit
     editor_gate: bool = True  # run the Gemini editor on a draft that passed the deterministic gates
     editor_min_score: float = 7.0  # below this the draft is rewritten once, then the better-scoring version is used
@@ -199,7 +199,7 @@ def load_config() -> Config:
         attach_images=_env("ATTACH_IMAGES", "false").lower() in ("1", "true", "yes", "on"),
         auto_experiments=_env("AUTO_EXPERIMENTS", "true").lower() in ("1", "true", "yes", "on"),
         gemini_draft_model=_env("GEMINI_DRAFT_MODEL", ""),
-        pillar_series=tuple(x.strip() for x in _env("PILLAR_SERIES", "story,bi_features,career,ai").split(",") if x.strip()),
+        pillar_series=tuple(x.strip() for x in _env("PILLAR_SERIES", "story,bi_features,career,ai,fintech,product_breakdown").split(",") if x.strip()),
         post_hours=tuple(sorted({int(x) for x in _env("POST_HOURS", _env("POST_HOUR", "9")).split(",") if x.strip()})),
         editor_gate=_env("EDITOR_GATE", "true").lower() in ("1", "true", "yes", "on"),
         editor_min_score=float(_env("EDITOR_MIN_SCORE", "7")),

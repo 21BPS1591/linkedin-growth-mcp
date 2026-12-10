@@ -22,6 +22,7 @@ KEYWORDS = (
     "power bi dashboard", "looker studio", "financial modelling excel", "data analyst career",
     "business analyst", "excel dashboard", "dax power bi", "sql for analysts", "ai for data analysts",
     "fresher data analyst", "kpi dashboard", "financial analysis",
+    "payment success rate", "fintech product analytics", "upi payments", "razorpay", "payments analytics", "product analytics metrics",
 )
 from pathlib import Path
 
@@ -290,3 +291,22 @@ async def run_session(browser: LinkedInBrowser, keywords: list[str], choose: Cal
                 return res
             finally:
                 await ctx.close()
+
+
+async def scan_posts(browser: LinkedInBrowser, keywords: list[str], per_keyword: int = 12) -> list[dict[str, Any]]:
+    """Read-only: search each keyword and return the posts seen (author, text, counts). Used to learn which fintech and
+    product-analysis topics are getting reach. Nothing is posted."""
+    seen: dict[str, dict[str, Any]] = {}
+    async with browser._lock:
+        async with async_playwright() as pw:
+            ctx = await browser._context(pw, headless=True)
+            try:
+                page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+                for kw in keywords:
+                    await _search(page, kw)
+                    for c in (await _cards(page))[:per_keyword]:
+                        seen.setdefault(c["key"], {**c, "kw": kw})
+                    await asyncio.sleep(random.uniform(3, 6))
+            finally:
+                await ctx.close()
+    return list(seen.values())

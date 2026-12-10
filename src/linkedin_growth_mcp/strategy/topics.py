@@ -1,6 +1,6 @@
 """Topic mix: which kind of non-IPO post the day should be, plus validation of auto-generated backlog ideas.
 
-Pure functions, no model calls. The weekly mix (5 weekdays): 2 fresher career posts, 2 work stories, 1 tools (BI or AI).
+Pure functions, no model calls. The weekly mix (5 weekdays): 3 fintech / product-breakdown posts, 1 career, 1 tools (BI or AI), a work story now and then.
 Set from the first 14 posts (Nov 2026): career averaged about 400 impressions, story about 300, tools about 240.
 IPO posts are chosen elsewhere (quality ranking, weekly cap, IPO_POSTS switch); this module decides among the rest.
 """
@@ -9,8 +9,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-GROUP_OF = {"ipo": "ipo", "bi_features": "tools", "ai": "tools", "product": "tools", "story": "story", "career": "career"}
-TARGET = {"ipo": 0.0, "tools": 1.0, "story": 2.0, "career": 2.0}  # posts per 7 days
+GROUP_OF = {"ipo": "ipo", "bi_features": "tools", "ai": "tools", "product": "tools", "story": "story", "career": "career",
+            "fintech": "fintech", "product_breakdown": "fintech"}
+TARGET = {"ipo": 0.0, "tools": 1.0, "story": 0.5, "career": 1.0, "fintech": 3.0}  # posts per 7 days; fintech is the career target (BA at fintech companies)
 FLOOR_DAYS = 30  # every group is tried at least this often, whatever the results say
 PERF_WEIGHT = 0.5
 

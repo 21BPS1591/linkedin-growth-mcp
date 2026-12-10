@@ -1282,11 +1282,57 @@ class Autopilot:
                        f"{r['comments']} comments, {r['reposts']} reposts")
         return out or ["- (none yet)"]
 
+    def research_fintech_if_due(self, force: bool = False) -> int:
+        """Keep 3 or more fintech / product-breakdown ideas in the backlog. Reads the top fintech posts on LinkedIn (read-only),
+        then asks Gemini with Google Search for current topics and the public facts behind them, each fact with its source.
+        The facts are stored on the idea, so the numbers gate checks every figure in the finished post against them.
+        At most one attempt a day; a failure is logged and never blocks the day's post."""
+        from .linkedin import engage
+        from .strategy import research
+
+        st = self.store
+        want = [x for x in research.SERIES if x in self.allowed_pillars()]
+        if not want or not self._key_ready("insights"):
+            return 0
+        have = [i for i in st.list_ideas(status="backlog") if i["series"] in research.SERIES]
+        today = date.today().isoformat()
+        if not force and (len(have) >= 3 or st.get_kv("fintech_research_day", "") == today):
+            return 0
+        st.set_kv("fintech_research_day", today)
+        cards: list[dict[str, Any]] = []
+        try:
+            st.bump_usage("research_page", 4)  # its own small daily cap, apart from the comment bot's page cap
+            cards = asyncio.run(engage.scan_posts(self.svc.browser, list(research.KEYWORDS[:4])))
+        except Exception as e:  # reading LinkedIn is a bonus: research still runs without it
+            st.add_log("fintech_scan_failed", str(e)[:200], step="research")
+        from google.genai import types
+
+        taken = [i["title"] for i in st.list_ideas()]
+        prompt = research.research_prompt(today, research.trends_block(cards), taken)
+        tx = self.svc.insights_text
+        try:
+            resp = tx._generate(lambda c, m: c.models.generate_content(
+                model=m, contents=prompt,
+                config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.4)),
+                self.cfg.gemini_text_model)
+        except Exception as e:
+            why = ("Google Search grounding is not available on this API key's plan (quota error): enable billing on the insights key, or add topics by hand"
+                   if "429" in str(e) else str(e)[:200])
+            st.add_log("fintech_research_failed", why, step="research")
+            return 0
+        banned = st.get_kv("banned_terms", []) or []
+        fresh = research.clean_research(research.parse_json(resp.text or ""), set(taken), lambda t: bool(gates.banned_term_hits(t, banned)))
+        for it in fresh:
+            st.add_idea(it["series"], it["title"], it["brief"], 1, it["facts"])
+        st.add_log("fintech_research", f"{len(cards)} LinkedIn posts read, {len(fresh)} new ideas: "
+                   + "; ".join(f"{i['series']}: {i['title']}" for i in fresh), step="research")
+        return len(fresh)
+
     def autofill_ideas_if_due(self) -> int:
         """Once a week (or when fewer than 3 backlog ideas remain) ask the model for 6-8 new idea titles built from the
         owner's story bank, audience and results. One call on the insights key; every idea is validated and deduplicated."""
         week = date.today().strftime("%G-W%V")
-        allowed = set(self.allowed_pillars())
+        allowed = set(self.allowed_pillars()) - {"fintech", "product_breakdown"}  # those come from research_fintech_if_due, with sourced facts
         backlog = [i for i in self.store.list_ideas(status="backlog") if i["series"] in allowed]
         if self.store.get_kv("autofill_week", "") == week and len(backlog) >= 3:
             return 0
@@ -1350,10 +1396,11 @@ class Autopilot:
                 and self.store.get_kv("weekly_tried", "") != today.isoformat()):
             return None  # the weekend scorecard has not had its turn yet; a work story must not use up the day first
         self.maybe_unlock_topic()
-        try:
-            self.autofill_ideas_if_due()
-        except Exception as e:
-            self.store.add_log("autofill_error", str(e)[:200])
+        for fill in (self.research_fintech_if_due, self.autofill_ideas_if_due):
+            try:
+                fill()
+            except Exception as e:
+                self.store.add_log("autofill_error", f"{fill.__name__}: {str(e)[:200]}")
         order = self.topic_order()
         ideas = sorted((i for i in self.store.list_ideas(status="backlog") if i["series"] in self.allowed_pillars()),
                        key=lambda i: (order.index(topics.GROUP_OF.get(i["series"], "")) if topics.GROUP_OF.get(i["series"]) in order else 99,

@@ -27,7 +27,7 @@ def trends_block(cards: list[dict[str, Any]], n: int = 10) -> str:
     return "\n".join(f"- ({c['reactions']} reactions, {c['comments']} comments) {' '.join(c['text'].split())[:220]}" for c in top) or "(none read)"
 
 
-def research_prompt(today: str, trends: str, taken: list[str], n: int = 6) -> str:
+def research_prompt(today: str, trends: str, taken: list[str], n: int = 6, own: str = "(none)") -> str:
     return (
         f"Today is {today}. {GOAL}\n"
         "Using Google Search, find topics for LinkedIn posts that are current (news, launches or rule changes from roughly the last "
@@ -42,8 +42,10 @@ def research_prompt(today: str, trends: str, taken: list[str], n: int = 6) -> st
         "source URL in brackets. A fact is a concrete public statement or number. Never invent or estimate a figure; if you "
         "cannot find a number, give the fact without one. No stock tips, no buy or sell advice, no claims about a company's "
         "internal data. The author does not work at these companies.\n"
-        "Below are fintech and product-analysis posts that are getting reach on LinkedIn right now. Learn which topics and "
-        "angles land; do not copy any of them:\n" + trends + "\n\n"
+        "Below are fintech and product-analysis posts that already earned many reactions and comments on LinkedIn. Study WHICH "
+        "topics and angles earned them and choose ideas on the same themes (same pain point or metric, a fresh angle); never copy "
+        "a post:\n" + trends + "\n\n"
+        "The owner's OWN best posts so far (impressions, reactions, comments); favour the kinds of angle that worked here:\n" + own + "\n\n"
         f"ALREADY POSTED OR QUEUED (do not repeat or rephrase): {sorted(taken)[:50]}\n"
         "Return ONLY JSON: {\"ideas\": [{\"series\": \"fintech\" | \"product_breakdown\", \"title\": str (max 100 chars), "
         "\"brief\": str (1-2 sentences: the angle and the single takeaway), \"facts\": [str]}]}. No dashes in titles."
@@ -85,3 +87,28 @@ def clean_research(raw: Any, existing_titles: set[str], banned_hit, limit: int =
         if len(out) >= limit:
             break
     return out
+
+
+TREND_MIN_REACTIONS = 40
+TREND_KEEP_DAYS = 21
+TREND_KEEP = 80
+_ON_TOPIC = re.compile(r"payment|upi|fintech|razorpay|cashfree|phonepe|paytm|juspay|npci|rbi|checkout|lending|loan|credit|"
+                       r"product|metric|funnel|a/?b test|retention|churn|unit economics|kyc|merchant|bank|insurance|wealth", re.I)
+
+
+def remember_trends(store: list[dict[str, Any]], cards: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
+    """Add posts seen on LinkedIn that got real reach (reactions and comments) and are on fintech or product-analysis topics.
+    Deduplicated by post key, refreshed counts, old ones dropped; returns the new list to store."""
+    by_key = {t["key"]: t for t in store if now - t["ts"] < TREND_KEEP_DAYS * 86400}
+    for c in cards:
+        if c["reactions"] >= TREND_MIN_REACTIONS and _ON_TOPIC.search(c["text"][:600]):
+            by_key[c["key"]] = {"key": c["key"], "author": c["author"], "text": c["text"][:400], "reactions": c["reactions"],
+                                "comments": c["comments"], "ts": by_key.get(c["key"], {}).get("ts", now)}
+    return sorted(by_key.values(), key=lambda t: t["reactions"] + 2 * t["comments"], reverse=True)[:TREND_KEEP]
+
+
+def own_block(rows: list[Any], n: int = 5) -> str:
+    """The owner's own best published posts by reach and engagement, for the research prompt."""
+    top = sorted(rows, key=lambda r: r["reactions"] + 2 * r["comments"] + r["impressions"] / 100, reverse=True)[:n]
+    return "\n".join(f"- ({r['impressions']} impressions, {r['reactions']} reactions, {r['comments']} comments) "
+                     f"{' '.join(r['text'].split())[:160]}" for r in top) or "(none)"

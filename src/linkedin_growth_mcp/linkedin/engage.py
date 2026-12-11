@@ -248,7 +248,8 @@ async def _post_comment(page, c: dict[str, Any], text: str) -> bool:
 
 async def run_session(browser: LinkedInBrowser, keywords: list[str], choose: Callable[[list[dict[str, Any]]], list[tuple[dict[str, Any], str]]],
                       owner: str, done_keys: set[str], recent_authors: set[str], banned: list[str], limit: int,
-                      on_posted: Callable[[dict[str, Any], str, bool], None], dry_run: bool = False) -> dict[str, Any]:
+                      on_posted: Callable[[dict[str, Any], str, bool], None], dry_run: bool = False,
+                      on_seen: Callable[[list[dict[str, Any]]], None] | None = None) -> dict[str, Any]:
     """One browser session: search each keyword until enough posts fit, let `choose` draft comments, then post at most
     `limit` of them with human-paced gaps."""
     async with browser._lock:
@@ -268,6 +269,11 @@ async def run_session(browser: LinkedInBrowser, keywords: list[str], choose: Cal
                     if len(cands) >= 5:
                         break
                     await asyncio.sleep(random.uniform(3, 6))
+                if on_seen:  # every search already loads these posts: hand them over so topic research can learn from what got reach
+                    try:
+                        on_seen(cards)
+                    except Exception:
+                        pass
                 plan = choose(cands) if cands else []
                 res: dict[str, Any] = {"keyword": ", ".join(keywords), "seen": len(cards), "candidates": len(cands), "planned": len(plan),
                                        "posted": 0, "failed": 0, "plan": [(c["author"], c["reactions"], t) for c, t in plan]}

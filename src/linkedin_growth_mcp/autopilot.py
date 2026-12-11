@@ -1002,7 +1002,7 @@ class Autopilot:
 
         try:
             res = asyncio.run(engage.run_session(self.svc.browser, keywords, choose, owner, done, recent_authors, banned, n,
-                                                 on_posted, dry_run=dry_run))
+                                                 on_posted, dry_run=dry_run, on_seen=self._remember_trends))
         except LoginExpired as e:
             self._alert("session_expired", "LinkedIn browser login expired", str(e))
             return {"action": "login_expired"}
@@ -1282,6 +1282,11 @@ class Autopilot:
                        f"{r['comments']} comments, {r['reposts']} reposts")
         return out or ["- (none yet)"]
 
+    def _remember_trends(self, cards: list[dict[str, Any]]) -> None:
+        from .strategy import research
+
+        self.store.set_kv("trend_posts", research.remember_trends(self.store.get_kv("trend_posts", []) or [], cards, time.time()))
+
     def research_fintech_if_due(self, force: bool = False) -> int:
         """Keep 3 or more fintech / product-breakdown ideas in the backlog. Reads the top fintech posts on LinkedIn (read-only),
         then asks Gemini with Google Search for current topics and the public facts behind them, each fact with its source.
@@ -1299,16 +1304,20 @@ class Autopilot:
         if not force and (len(have) >= 3 or st.get_kv("fintech_research_day", "") == today):
             return 0
         st.set_kv("fintech_research_day", today)
+        # what already earned reach: posts the comment bot has seen (free, no extra page loads), plus a read-only scan when it works
         cards: list[dict[str, Any]] = []
         try:
             st.bump_usage("research_page", 4)  # its own small daily cap, apart from the comment bot's page cap
             cards = asyncio.run(engage.scan_posts(self.svc.browser, list(research.KEYWORDS[:4])))
-        except Exception as e:  # reading LinkedIn is a bonus: research still runs without it
+            self._remember_trends(cards)
+        except Exception as e:  # reading LinkedIn is a bonus: the stored posts below are still used
             st.add_log("fintech_scan_failed", str(e)[:200], step="research")
+        trend_posts = st.get_kv("trend_posts", []) or []
+        trends = research.trends_block([{"reactions": t["reactions"], "comments": t["comments"], "text": t["text"]} for t in trend_posts])
         from google.genai import types
 
         taken = [i["title"] for i in st.list_ideas()]
-        prompt = research.research_prompt(today, research.trends_block(cards), taken)
+        prompt = research.research_prompt(today, trends, taken, own=research.own_block(st.post_texts()))
         tx = self.svc.research_text  # paid key, capped at DAILY_RESEARCH_CALL_CAP a day
         try:
             resp = tx._generate(lambda c, m: c.models.generate_content(
@@ -1324,7 +1333,7 @@ class Autopilot:
         fresh = research.clean_research(research.parse_json(resp.text or ""), set(taken), lambda t: bool(gates.banned_term_hits(t, banned)))
         for it in fresh:
             st.add_idea(it["series"], it["title"], it["brief"], 1, it["facts"])
-        st.add_log("fintech_research", f"{len(cards)} LinkedIn posts read, {len(fresh)} new ideas: "
+        st.add_log("fintech_research", f"{len(trend_posts)} high-reach posts used, {len(fresh)} new ideas: "
                    + "; ".join(f"{i['series']}: {i['title']}" for i in fresh), step="research")
         return len(fresh)
 

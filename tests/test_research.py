@@ -47,3 +47,19 @@ def test_project_idea_cap_and_similarity():
         {"series": "career", "title": "How to read a data model before building", "brief": "z" * 30}]}
     got = topics.clean_ideas(raw, {"story", "career"}, set(), lambda t: False)
     assert [i["series"] for i in got].count("story") == 1 and len(got) == 2
+
+
+def test_trends_keep_only_high_reach_on_topic_posts_and_rank_them():
+    cards = [{"key": "a", "author": "x", "text": "Why UPI payment success rate drops at night", "reactions": 300, "comments": 20},
+             {"key": "b", "author": "y", "text": "My morning routine and coffee", "reactions": 900, "comments": 50},
+             {"key": "c", "author": "z", "text": "Razorpay checkout funnel teardown", "reactions": 10, "comments": 1},
+             {"key": "d", "author": "w", "text": "Product metrics that matter for lending", "reactions": 120, "comments": 40}]
+    out = research.remember_trends([], cards, now=1000.0)
+    assert [t["key"] for t in out] == ["a", "d"]
+    again = research.remember_trends(out, [{**cards[0], "reactions": 500}], now=1000.0 + 22 * 86400)
+    assert [t["key"] for t in again] == ["a"]  # older ones expire, the refreshed one stays
+
+
+def test_prompt_carries_high_reach_posts_and_own_results():
+    p = research.research_prompt("2026-12-11", "- (300 reactions) a post", [], own="- (500 impressions) mine")
+    assert "300 reactions" in p and "500 impressions" in p and "reactions and comments" in p

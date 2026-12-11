@@ -51,6 +51,7 @@ class Service:
         self.browser = LinkedInBrowser(cfg, store)
         self._text = None
         self._insights_text = None
+        self._research_text = None
         self._image = None
         self._clients: dict[str, Any] = {}
         store.seed_ideas(SEED_IDEAS)
@@ -80,6 +81,15 @@ class Service:
 
             self._insights_text = GeminiText(self.cfg, self.store, "insights")
         return self._insights_text
+
+    @property
+    def research_text(self):
+        """Gemini text client on the paid research key (Google Search grounding for fintech topics). Nothing else uses it."""
+        if self._research_text is None:
+            from .gemini.text import GeminiText
+
+            self._research_text = GeminiText(self.cfg, self.store, "research")
+        return self._research_text
 
     def gemini_client(self, purpose: str):
         """A client on the key for this kind of work. Raises KeyMissing when that job has no key: never another job's key."""

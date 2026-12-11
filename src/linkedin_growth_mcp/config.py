@@ -61,6 +61,9 @@ class Config:
     gemini_extraction_account: str = ""
     gemini_insights_api_key: str = ""
     gemini_insights_account: str = ""
+    gemini_research_api_key: str = ""  # PAID key, used only for Google Search grounded research; never for anything else
+    gemini_research_account: str = ""
+    daily_research_call_cap: int = 2   # hard ceiling on paid calls a day
     daily_image_call_cap: int = 4
     # Optional backup for CONTENT generation only: name of another key ("image") used when the content key's daily cap is
     # reached or Google refuses it. Its calls are counted separately, against daily_content_backup_cap.
@@ -83,7 +86,7 @@ class Config:
 
     def key_for(self, purpose: str) -> str:
         return {"content": self.gemini_api_key, "image": self.gemini_image_api_key,
-                "extraction": self.gemini_extraction_api_key, "insights": self.gemini_insights_api_key}[purpose]
+                "extraction": self.gemini_extraction_api_key, "insights": self.gemini_insights_api_key, "research": self.gemini_research_api_key}[purpose]
 
     def content_backup_key(self) -> str:
         return self.key_for(self.gemini_content_backup) if self.gemini_content_backup in ("image", "extraction", "insights") else ""
@@ -98,11 +101,11 @@ class Config:
 
     def account_for(self, purpose: str) -> str:
         return {"content": self.gemini_account, "image": self.gemini_image_account,
-                "extraction": self.gemini_extraction_account, "insights": self.gemini_insights_account}[purpose]
+                "extraction": self.gemini_extraction_account, "insights": self.gemini_insights_account, "research": self.gemini_research_account}[purpose]
 
     def cap_for(self, purpose: str) -> int:
         return {"content": self.daily_gemini_call_cap, "image": self.daily_image_call_cap,
-                "extraction": self.daily_extraction_call_cap, "insights": self.daily_insights_call_cap}[purpose]
+                "extraction": self.daily_extraction_call_cap, "insights": self.daily_insights_call_cap, "research": self.daily_research_call_cap}[purpose]
 
     def usage_kind(self, purpose: str) -> str:
         """Per-key usage counter. The content counter keeps its old name so today's count is not reset."""
@@ -172,6 +175,9 @@ def load_config() -> Config:
         gemini_extraction_account=_env("GEMINI_EXTRACTION_ACCOUNT"),
         gemini_insights_api_key=_env("GEMINI_INSIGHTS_API_KEY"),
         gemini_insights_account=_env("GEMINI_INSIGHTS_ACCOUNT"),
+        gemini_research_api_key=_env("GEMINI_RESEARCH_API_KEY"),
+        gemini_research_account=_env("GEMINI_RESEARCH_ACCOUNT"),
+        daily_research_call_cap=int(_env("DAILY_RESEARCH_CALL_CAP", "2") or 2),
         daily_image_call_cap=int(_env("DAILY_IMAGE_CALL_CAP", "4") or 4),
         gemini_content_backup=_env("GEMINI_CONTENT_BACKUP").strip().lower(),
         gemini_draft_fallback_model=_env("GEMINI_DRAFT_FALLBACK_MODEL"),

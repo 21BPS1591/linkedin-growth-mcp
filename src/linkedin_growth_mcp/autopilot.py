@@ -1292,7 +1292,7 @@ class Autopilot:
 
         st = self.store
         want = [x for x in research.SERIES if x in self.allowed_pillars()]
-        if not want or not self._key_ready("insights"):
+        if not want or not self.cfg.key_for("research"):  # the paid research key is the only one that can use Google Search
             return 0
         have = [i for i in st.list_ideas(status="backlog") if i["series"] in research.SERIES]
         today = date.today().isoformat()
@@ -1309,14 +1309,14 @@ class Autopilot:
 
         taken = [i["title"] for i in st.list_ideas()]
         prompt = research.research_prompt(today, research.trends_block(cards), taken)
-        tx = self.svc.insights_text
+        tx = self.svc.research_text  # paid key, capped at DAILY_RESEARCH_CALL_CAP a day
         try:
             resp = tx._generate(lambda c, m: c.models.generate_content(
                 model=m, contents=prompt,
                 config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.4)),
                 self.cfg.gemini_text_model)
         except Exception as e:
-            why = ("Google Search grounding is not available on this API key's plan (quota error): enable billing on the insights key, or add topics by hand"
+            why = ("Google Search grounding is not available on this API key's plan (quota error): check billing on GEMINI_RESEARCH_API_KEY, or add topics by hand"
                    if "429" in str(e) else str(e)[:200])
             st.add_log("fintech_research_failed", why, step="research")
             return 0

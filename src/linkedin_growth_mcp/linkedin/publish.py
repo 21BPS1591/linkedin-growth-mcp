@@ -94,3 +94,15 @@ def publish_post(cfg: Config, text: str, image_path: str | None, ipo_series: boo
     if not urn:
         raise RuntimeError("LinkedIn accepted the post but returned no post id")
     return urn, f"https://www.linkedin.com/feed/update/{quote(urn, safe=':')}/"
+
+
+def delete_post(cfg: Config, urn: str) -> bool:
+    """Delete one of the owner's own posts through the official API. True when LinkedIn confirms (204) or the post is already gone (404)."""
+    from urllib.parse import quote
+
+    tok = load_token(cfg)
+    h = {**_headers(cfg, tok["access_token"]), "X-RestLi-Method": "DELETE"}
+    r = httpx.delete(f"{API}/posts/{quote(urn, safe='')}", headers=h, timeout=30)
+    if r.status_code in (200, 204, 404):
+        return True
+    raise RuntimeError(f"LinkedIn refused the delete ({r.status_code}): {r.text[:200]}")

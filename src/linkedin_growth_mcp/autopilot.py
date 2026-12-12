@@ -1424,14 +1424,17 @@ class Autopilot:
         draft = None
         best: tuple[float, dict[str, Any], int] | None = None
         lint_used = False  # the soft rules (line length, closing question) earn one rewrite per day, never a block
+        outside = idea["series"] in ("fintech", "product_breakdown")  # public-information analysis: no confession hook, no invented 'I' stories
+        arms = {a for a in PILLAR_ARMS if not a.endswith("|confession")} if outside else PILLAR_ARMS
         for _ in range(MAX_BLOCKED_ATTEMPTS):
-            cand = self.svc.propose_post(idea["id"], arms=PILLAR_ARMS, hints=reasons or None)
+            cand = self.svc.propose_post(idea["id"], arms=arms, hints=reasons or None)
             tidy = polish(cand["text"])
             if tidy != cand["text"]:
                 self.store.update_draft(cand["draft_id"], text=tidy)
                 cand["text"] = tidy
             reasons = gates.check_general(cand["text"], self.store.get_kv("banned_terms", []) or [], self.svc.idea_facts(idea),
-                                         recent_openers=self.store.recent_openers(gates.RECENT_OPENERS))
+                                         recent_openers=self.store.recent_openers(gates.RECENT_OPENERS),
+                                         outside_analyst=outside)
             if not reasons and not lint_used:
                 soft = gates.lint_general(cand["text"])
                 if soft:

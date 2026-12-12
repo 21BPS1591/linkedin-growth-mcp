@@ -236,8 +236,17 @@ def repeated_opener(text: str, recent_openers: list[str]) -> str | None:
     return next((o for o in recent_openers if _opener_key(o) == key), None)
 
 
+# First-person experience claims. An outside-analyst post (fintech, product breakdown) has no personal story behind it, so any
+# "I ignored / I used to / my team / we shipped" is an invented one.
+INVENTED_EXPERIENCE = re.compile(
+    r"\bI\s+(was|used to|ignored|built|worked|learned|learnt|made|had|did|saw|realized|realised|thought|spent|lost|missed|shipped|ran|"
+    r"tracked|found|noticed|failed|got|joined|led|wrote|tested|once|never knew|didn't|did not|have been|ve been|'ve)\b|"
+    r"\b(my|our) (team|manager|company|last (job|role|project)|first (job|project))\b|\bwe (built|shipped|saw|ran|found|launched)\b|"
+    r"\byou have permission\b|\bI (ignored|admit|confess)", re.IGNORECASE)
+
+
 def check_general(text: str, banned_terms: list[str] | None = None, facts: str = "",
-                  recent_openers: list[str] | None = None) -> list[str]:
+                  recent_openers: list[str] | None = None, outside_analyst: bool = False) -> list[str]:
     """Gates for non-IPO posts: no verified-facts pack exists, so only form, safety and wording are checked."""
     fails: list[str] = []
     dup = repeated_opener(text, recent_openers or [])
@@ -246,6 +255,11 @@ def check_general(text: str, banned_terms: list[str] | None = None, facts: str =
     bad_terms = banned_term_hits(text, banned_terms)
     if bad_terms:
         fails.append(f"mentions off-limits terms: {bad_terms[:6]}")
+    if outside_analyst:
+        inv = INVENTED_EXPERIENCE.search(text)
+        if inv:
+            fails.append(f"invented personal experience ('{inv.group(0)[:40]}'): this is an outside analysis, the author has no story "
+                         "here. Write it as an observer: no 'I did', 'my team', 'we built'. 'What I would track' is fine")
     if "[TBD" in text:
         fails.append("contains [TBD] placeholders")
     if not GENERAL_LENGTH[0] <= len(text) <= GENERAL_LENGTH[1]:

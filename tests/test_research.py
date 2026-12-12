@@ -63,3 +63,14 @@ def test_trends_keep_only_high_reach_on_topic_posts_and_rank_them():
 def test_prompt_carries_high_reach_posts_and_own_results():
     p = research.research_prompt("2026-12-11", "- (300 reactions) a post", [], own="- (500 impressions) mine")
     assert "300 reactions" in p and "500 impressions" in p and "reactions and comments" in p
+
+
+def test_outside_analyst_gate_blocks_invented_personal_story():
+    from linkedin_growth_mcp.strategy import gates
+
+    bad = "I ignored notification failures until revocations exposed it.\n\n" + "Recurring debits fail at several steps. " * 25
+    ok = "Recurring debits fail at several steps, and what I would track first is the notice retry. " * 12
+    assert any("invented personal experience" in r for r in gates.check_general(bad, [], "x 20", outside_analyst=True))
+    assert not any("invented" in r for r in gates.check_general(ok, [], "x 20", outside_analyst=True))
+    assert not any("invented" in r for r in gates.check_general(bad, [], "x 20"))  # work stories keep their first person
+    assert any("invented" in r for r in gates.check_general("You have permission to stop. " + ok, [], "", outside_analyst=True))

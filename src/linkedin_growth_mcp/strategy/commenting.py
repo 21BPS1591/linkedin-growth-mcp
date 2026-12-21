@@ -90,9 +90,13 @@ REPLY_RULES = (
     "or any point to build on: answer exactly that in 8 to 45 words, one to three short sentences. "
     "kind 'ack' when it is only thanks, agreement, praise or an emoji: reply in 5 to 18 words, one sentence, that picks up "
     "the specific thing they said or liked and adds one small useful detail; no question, nothing generic. "
-    "Use action 'close' ONLY when: the message looks automated, is spam, sells something or is abusive; or turns_left is 0; "
-    "or `already_answered_once` is true and the latest message is again only thanks, agreement or an emoji (never trade "
+    "Use action 'close' ONLY when: the message looks automated, is spam, sells something or is abusive (close_type "
+    "'automated', 'spam', 'sales' or 'abuse'); or turns_left is 0 (close_type 'done'); or `already_answered_once` is true "
+    "and the latest message is again only thanks, agreement or an emoji (close_type 'repeat_thanks': never trade "
     "thank-yous back and forth). "
+    "When `must_answer` is true the owner has NOT answered this person yet. The owner's original comment or post does not "
+    "count as an answer, so a first thank-you is never a repeat: it gets a kind 'ack' reply. With must_answer true, 'close' "
+    "is allowed only with close_type 'automated', 'spam', 'sales' or 'abuse'. "
     "Write plain simple English, first person, warm and direct. Do not start with the person's name, praise or thanks "
     "(no 'Great point', 'Thanks for', 'Absolutely', 'Well said'). Do not repeat what the owner already said earlier in the thread. "
     "No emojis, hashtags, links, mentions, dashes or sales talk. Do not invent any personal experience, result, employer or "
@@ -111,7 +115,8 @@ def reply_prompt(threads: list[dict[str, Any]], owner_facts: str, voice: str, re
         "OWNER FACTS (the only personal facts you may use): " + (owner_facts[:1500] or "none"),
         "VOICE NOTES: " + (voice[:500] or "plain, specific, no hype"),
         "THREADS (JSON): " + json.dumps(threads, ensure_ascii=False),
-        'Return JSON only: {"decisions":[{"i":<thread index>,"action":"reply"|"close","kind":"answer"|"ack","reason":"<short>",'
+        'Return JSON only: {"decisions":[{"i":<thread index>,"action":"reply"|"close","kind":"answer"|"ack",'
+        '"close_type":"automated"|"spam"|"sales"|"abuse"|"repeat_thanks"|"done"|"","reason":"<short>",'
         '"reply":"<text, empty when closing>"}]}.',
     ])
 

@@ -97,10 +97,25 @@ def _autopilot(tmp_path, monkeypatch, answers, found, sent_ok=True):
 def test_a_message_the_model_closes_is_recorded_and_not_answered(tmp_path, monkeypatch):
     n = replies.parse_notification(REPLY_CARD.replace("Which export format did you use for the B2B split?", "DM me for a paid course"),
                                    HREF, "Anurag Singh")
-    ap, store, sent = _autopilot(tmp_path, monkeypatch, [{"decisions": [{"i": 0, "action": "close", "reason": "sales message"}]}], [n])
+    ap, store, sent = _autopilot(tmp_path, monkeypatch, [{"decisions": [{"i": 0, "action": "close", "close_type": "sales", "reason": "sales message"}]}], [n])
     ap.replies_if_due(force=True)
     row = store.thread_replies(n["comment_urn"])[0]
     assert sent == [] and row["status"] == "closed" and row["reason"] == "sales message"
+
+
+def test_a_first_thanks_the_model_wrongly_closes_stays_open_and_is_asked_again(tmp_path, monkeypatch):
+    n = replies.parse_notification(REPLY_CARD.replace("Which export format did you use for the B2B split?", "Thanks, that helps!"),
+                                   HREF, "Anurag Singh")
+    wrong = {"decisions": [{"i": 0, "action": "close", "close_type": "repeat_thanks", "reason": "circular thank-yous"}]}
+    ap, store, sent = _autopilot(tmp_path, monkeypatch, [wrong], [n])
+    ap.replies_if_due(force=True)
+    row = store.thread_replies(n["comment_urn"])[0]
+    assert sent == [] and row["status"] == "new" and row["attempts"] == 1
+    assert "must_answer" in commenting.REPLY_RULES
+
+
+def test_plain_text_match_ignores_quotes_and_spacing():
+    assert replies._plain("I\u2019d check the  date\xa0first.") == replies._plain("I'd check the date first")
 
 
 def test_thanks_gets_one_short_answer_and_a_second_thanks_does_not(tmp_path, monkeypatch):
@@ -152,6 +167,9 @@ def test_own_post_items_skip_what_is_already_answered_and_keep_the_thread():
     assert items[1]["comment_urn"] == items[0]["reply_urn"]          # her follow-up belongs to the thread she started
     assert items[2]["comment_urn"] == items[2]["reply_urn"] and all(i["origin"] == "own_post" for i in items)
     assert items[0]["href"] == POST["url"] and items[0]["post_text"] == POST["text"]
+    # the owner's comment under ANOTHER post on the same page does not count as an answer
+    other = [raw[0], {"key": "replaceableComment_urn:li:comment:(activity:7999999999999999999,7532063773449146999)", "text": MINE}]
+    assert replies.own_post_items(other, "Anurag Singh", POST)[0]["answered"] is False
 
 
 def test_parse_a_comment_on_your_post_notification():

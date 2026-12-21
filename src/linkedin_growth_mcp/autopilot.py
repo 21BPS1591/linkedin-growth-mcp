@@ -1114,7 +1114,8 @@ class Autopilot:
                     "my_comment": ("(none: they commented on the owner's post)" if own else
                                    next((r["my_comment"] for r in rows if r["my_comment"]), "") or "(not captured)"),
                     "earlier_in_thread": history, "latest": row["reply_text"], "owner_replies_so_far": mine,
-                    "already_answered_once": mine >= 1, "turns_left": max(cfg.replies_max_turns - mine, 0)}
+                    "already_answered_once": mine >= 1, "must_answer": mine == 0,
+                    "turns_left": max(cfg.replies_max_turns - mine, 0)}
 
         def triage(found: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
             for n in found:
@@ -1163,7 +1164,15 @@ class Autopilot:
                     continue
                 kind = "ack" if str(d.get("kind", "")).lower() == "ack" else "answer"
                 again = kind == "ack" and items[int(d["i"])]["already_answered_once"]   # never trade thank-yous back and forth
-                if str(d.get("action", "")).lower() != "reply" or again:
+                closing = str(d.get("action", "")).lower() != "reply"
+                if (closing and items[int(d["i"])]["must_answer"]
+                        and str(d.get("close_type", "")).lower() not in ("automated", "spam", "sales", "abuse")):
+                    # a first message from a real person always gets an answer: the model is asked again at the next look
+                    st.update_reply(row["reply_urn"], attempts=row["attempts"] + 1)
+                    st.add_log("reply_rejected", f"{row['author']}: the model closed a first message without a reason that allows "
+                               f"it ({str(d.get('reason', ''))[:120]}); it is asked again", step="replies")
+                    continue
+                if closing or again:
                     why_closed = "only thanks again after your reply" if again else str(d.get("reason", "conversation concluded"))[:200]
                     st.update_reply(row["reply_urn"], status="closed", reason=why_closed)
                     st.add_log("reply_closed", f"{row['author']}: {why_closed[:160]}", step="replies")
@@ -1197,8 +1206,11 @@ class Autopilot:
 
         kinds: dict[str, str] = {}
 
-        def on_sent(n: dict[str, Any], text: str, ok: bool) -> None:
-            if ok:
+        def on_sent(n: dict[str, Any], text: str, ok: bool | None) -> None:
+            if ok is None:   # the owner answered it by hand between the reading and the sending
+                st.update_reply(n["reply_urn"], status="closed", reason="answered by you on the post")
+                st.add_log("reply_closed", f"{n['author']}: you answered it yourself", step="replies")
+            elif ok:
                 st.update_reply(n["reply_urn"], status="answered", my_reply=text, replied_at=time.time(),
                                 reason=kinds.get(n["reply_urn"], "answer"))
                 st.bump_usage("reply_sent", cfg.replies_daily_cap)

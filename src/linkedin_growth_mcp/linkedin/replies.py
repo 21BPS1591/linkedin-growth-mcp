@@ -108,7 +108,8 @@ def parse_post_comment(key: str, text: str, owner: str = "") -> dict[str, Any] |
     body = [ln for ln in lines[age_i + 1:] if ln.lower() not in _CHROME_LINES and not ln.isdigit()]
     if not author or not body:
         return None
-    return {"id": cid, "author": author, "is_owner": is_owner, "age_days": days, "text": " ".join(body)[:1500]}
+    return {"id": cid, "author": author, "is_owner": is_owner, "age_days": days, "text": " ".join(body)[:1500],
+            "post": (key or "").rsplit(",", 1)[0]}   # the post it sits under: a feed page shows comments of several posts
 
 
 def own_post_items(raw: list[dict[str, str]], owner: str, post: dict[str, Any]) -> list[dict[str, Any]]:
@@ -122,12 +123,12 @@ def own_post_items(raw: list[dict[str, str]], owner: str, post: dict[str, Any]) 
     for i, c in enumerate(comments):
         if c["is_owner"]:
             continue
-        after_owner = i > 0 and comments[i - 1]["is_owner"]
+        after_owner = i > 0 and comments[i - 1]["is_owner"] and comments[i - 1]["post"] == c["post"]
         thread = thread_of.get(c["author"].lower(), c["id"]) if after_owner else c["id"]
         thread_of[c["author"].lower()] = thread
         out.append({"kind": "reply", "origin": "own_post", "reply_urn": c["id"], "comment_urn": thread, "author": c["author"],
                     "reply_text": c["text"], "my_comment": "", "post_text": (post.get("text") or "")[:3000], "href": post["url"],
-                    "answered": i + 1 < len(comments) and comments[i + 1]["is_owner"],
+                    "answered": i + 1 < len(comments) and comments[i + 1]["is_owner"] and comments[i + 1]["post"] == c["post"],
                     "too_old": c["age_days"] > MAX_COMMENT_AGE_DAYS})
     return out
 
@@ -203,47 +204,86 @@ async def read_notifications(page, owner: str) -> tuple[list[dict[str, Any]], di
     return out, refs
 
 
+class ReplyStep(RuntimeError):
+    """A reply could not be sent; the message names the step that failed (it ends up in the log)."""
+
+
+class AlreadyAnswered(RuntimeError):
+    """The owner answered this message by hand after it was read: it must not be answered a second time."""
+
+
+def _plain(text: str) -> str:
+    """Letters and digits only, so a changed quote mark, space or line break on the page does not hide a match."""
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
 async def send_reply(page, n: dict[str, Any], text: str, owner: str = "") -> bool:
     """Open the thread (the notification's link, or the owner's post), reply under the person's message. True only when the
-    text is then visible and no longer sitting unsent in the box."""
+    text is then visible and no longer sitting unsent in the box. Raises ReplyStep naming the step that failed."""
     await page.goto(n["href"], wait_until="domcontentloaded")
     await asyncio.sleep(random.uniform(6, 9))
     if "/login" in page.url or "/checkpoint" in page.url or "authwall" in page.url:
         raise LoginExpired("LinkedIn session is not logged in (or hit a checkpoint). Run `--login` again.")
+    # The message's own element carries its id (checked live 2026-12-21, for comments and for replies), so its Reply button
+    # is found without guessing from the text. The text search stays as the fallback.
     box = page.locator(f'{_COMMENT_SEL}[componentkey$=",{_id(n["reply_urn"])})"]').first
-    if n.get("origin") == "own_post" and await box.count():
-        # a comment on the owner's own post: its element is found by the comment id, then its own Reply button
+    try:
+        await box.wait_for(state="attached", timeout=12_000)   # a slow page: the thread is drawn after the first paint
+    except Exception:
+        pass
+    if await box.count():
         await page.evaluate(_POST_COMMENTS_JS)
         await asyncio.sleep(random.uniform(1.0, 1.8))
         now = own_post_items(await page.evaluate(_POST_COMMENTS_JS), owner, {"url": n["href"]})
         if any(c["reply_urn"] == n["reply_urn"] and c["answered"] for c in now):
-            return False  # the owner answered it by hand since it was read: never answer a second time
-        await box.scroll_into_view_if_needed()
+            raise AlreadyAnswered(n["reply_urn"])
         btn = box.locator("button[aria-label^='Reply']").first
         if not await btn.count():
-            return False
+            raise ReplyStep("the message has no Reply button (replies may be switched off)")
     else:
         snip = " ".join(n["reply_text"].split())[:36]
         if not snip or not await page.evaluate(_MARK_JS, snip):
-            return False  # the reply is no longer on the page (deleted, or the page did not open the thread)
+            raise ReplyStep("the message is not on the page (deleted, or the thread did not open)")
         btn = page.locator("button[data-rp='1']").first
-    await btn.scroll_into_view_if_needed()
+    await btn.scroll_into_view_if_needed(timeout=8_000)
     await asyncio.sleep(random.uniform(0.8, 1.6))
     try:
         await btn.click(timeout=5_000)
     except Exception:
         await btn.evaluate("b=>b.click()")
     editor = page.locator(".tiptap.ProseMirror-focused, [aria-label='Text editor for creating comment']").last
-    await editor.wait_for(timeout=8_000)
+    try:
+        await editor.wait_for(timeout=8_000)
+    except Exception:
+        raise ReplyStep("the reply box did not open") from None
     await editor.click()
     await page.keyboard.press("Control+End")  # keep the tag LinkedIn put in the box, write after it
     await page.keyboard.type(" " + text, delay=random.randint(25, 70))
     await asyncio.sleep(random.uniform(1.5, 3.0))
+    want = _plain(text)[:30]
+    if want not in _plain(" ".join(await page.locator(".tiptap.ProseMirror").all_inner_texts())):
+        raise ReplyStep("the text did not go into the reply box")
     submit = page.locator("button:not([aria-label])").filter(has_text=re.compile(r"^\s*Reply\s*$")).last
+    if not await submit.count():
+        raise ReplyStep("no Reply (send) button next to the box")
     await submit.click()
     await asyncio.sleep(random.uniform(3.0, 5.0))
-    still_typed = [t for t in await page.locator(".tiptap.ProseMirror").all_inner_texts() if text[:40] in t]
-    return text[:40] in (await page.inner_text("body")) and not still_typed
+    if any(want in _plain(t) for t in await page.locator(".tiptap.ProseMirror").all_inner_texts()):
+        raise ReplyStep("the text stayed in the box after Reply was pressed (not sent)")
+    if want not in _plain(await page.inner_text("body")):
+        raise ReplyStep("the reply is not visible on the page after sending")
+    return True
+
+
+async def _note_failure(page, n: dict[str, Any], why: str) -> None:
+    """Keep what the page looked like when a reply failed (data/reply_fail.png and .txt), like the comment bot does."""
+    try:
+        from .engage import DEBUG_SHOT
+        folder = DEBUG_SHOT.parent
+        await page.screenshot(path=str(folder / "reply_fail.png"))
+        (folder / "reply_fail.txt").write_text(f"{why}\nto: {n.get('author')}\nurl: {page.url}\n", encoding="utf-8")
+    except Exception:
+        pass
 
 
 async def run_session(browser: LinkedInBrowser, owner: str, triage: Callable[[list[dict[str, Any]]], list[tuple[dict[str, Any], str]]],
@@ -279,9 +319,14 @@ async def run_session(browser: LinkedInBrowser, owner: str, triage: Callable[[li
                         ok = await send_reply(page, n, text, owner)
                     except LoginExpired:
                         raise
+                    except AlreadyAnswered:
+                        on_sent(n, text, None)   # answered by hand in the meantime: closed, not a failure
+                        res["skipped"] = res.get("skipped", 0) + 1
+                        continue
                     except Exception as e:  # one broken thread must not stop the rest
                         ok = False
-                        res["error"] = str(e)[:160]
+                        res["error"] = str(e).splitlines()[0][:160]
+                        await _note_failure(page, n, res["error"])
                     on_sent(n, text, ok)
                     res["sent" if ok else "failed"] += 1
                     if res["failed"] >= 2:

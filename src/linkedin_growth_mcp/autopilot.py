@@ -1051,12 +1051,14 @@ class Autopilot:
         return res
 
     def replies_if_due(self, dry_run: bool = False, force: bool = False) -> dict[str, Any] | None:
-        """Record replies to the owner's comments on other people's posts, and answer them until the conversation is done.
+        """Answer everyone who writes to the owner: comments on the owner's own posts, and replies under the owner's comments
+        on other people's posts.
 
-        Live mode only. Looks at the LinkedIn notifications at most every `replies_check_minutes`. Every reply is stored
-        (table comment_replies). For each thread the model decides: answer, or close because the exchange reached its natural
-        end (thanks, agreement, a sign-off). An answer is checked by the rules and a second editor before it is sent; a thread
-        is closed after `replies_max_turns` replies from the owner. A new reply in the same thread starts the loop again."""
+        Live mode only. Looks at the LinkedIn notifications at most every `replies_check_minutes`, and opens the owner's
+        recent posts whose comment count has changed. Every incoming message is stored (table comment_replies). Each one
+        gets an answer (a short acknowledgement when it was only thanks or agreement, once per thread); only spam, abuse,
+        a second round of thank-yous or a thread past `replies_max_turns` is closed without one. Every answer is checked
+        by the rules and a second editor before it is sent."""
         from .linkedin import replies
         from .linkedin.browser import LoginExpired
         from .linkedin.engage import MIN_JUDGE_SCORE
@@ -1082,6 +1084,20 @@ class Autopilot:
         voice = json.dumps((st.get_kv("voice_fingerprint", {}) or {}).get("notes", ""))
         facts = st.get_kv("story_bank", "") or ""
 
+        # the owner's recent posts whose comment count moved since they were last read (no page is opened otherwise)
+        own_posts: list[dict[str, Any]] = []
+        scanned_at = st.get_kv("own_comments_scanned", {}) or {}
+        if cfg.reply_own_posts:
+            counts = st.latest_comment_counts()
+            ignored = set(st.get_kv("ignored_posts", []) or [])
+            for p in sorted(st.list_posts(), key=lambda r: -r["published_at"]):
+                n_comments = counts.get(p["id"], 0)
+                if (p["id"] in ignored or not p["url"] or n_comments <= 0
+                        or time.time() - p["published_at"] > replies.MAX_COMMENT_AGE_DAYS * 86400
+                        or scanned_at.get(str(p["id"])) == n_comments):
+                    continue
+                own_posts.append({"post_id": p["id"], "url": p["url"], "text": p["text"], "comments": n_comments})
+
         def thread_item(i: int, row: Any) -> dict[str, Any]:
             rows = st.thread_replies(row["comment_urn"])
             history: list[dict[str, str]] = []
@@ -1092,17 +1108,32 @@ class Autopilot:
                 if r["my_reply"]:
                     history.append({"who": "owner", "text": r["my_reply"]})
             mine = sum(1 for r in rows if r["status"] == "answered")
+            own = row["origin"] == "own_post"
             return {"i": i, "author": row["author"], "post_excerpt": (row["post_text"] or "")[:600],
-                    "my_comment": next((r["my_comment"] for r in rows if r["my_comment"]), "") or "(not captured)",
+                    "where": "comment on the owner's own post" if own else "reply under the owner's comment",
+                    "my_comment": ("(none: they commented on the owner's post)" if own else
+                                   next((r["my_comment"] for r in rows if r["my_comment"]), "") or "(not captured)"),
                     "earlier_in_thread": history, "latest": row["reply_text"], "owner_replies_so_far": mine,
-                    "turns_left": max(cfg.replies_max_turns - mine, 0)}
+                    "already_answered_once": mine >= 1, "turns_left": max(cfg.replies_max_turns - mine, 0)}
 
         def triage(found: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
             for n in found:
+                own = n.get("origin") == "own_post"
+                if own and not cfg.reply_own_posts:
+                    continue
                 if st.add_incoming_reply(n):
-                    st.add_log("reply_received", f"{n['author']} replied under your comment: {n['reply_text'][:200]}", step="replies")
+                    st.add_log("reply_received", f"{n['author']} " + ("commented on your post" if own else "replied under your comment")
+                               + f": {n['reply_text'][:200]}", step="replies")
+                    # already answered on the page (by the owner, or before this was tracked), or too old to answer now
+                    if n.get("answered") or n.get("too_old"):
+                        st.update_reply(n["reply_urn"], status="closed",
+                                        reason="already answered on the post" if n.get("answered") else "older than the reply window")
                 elif n.get("my_comment"):
                     st.update_reply(n["reply_urn"], my_comment=n["my_comment"])
+                elif n.get("answered"):   # the owner answered it by hand in the meantime: do not answer a second time
+                    st.conn.execute("UPDATE comment_replies SET status='closed', reason='answered by you on the post' "
+                                    "WHERE reply_urn=? AND status IN ('new','failed')", (n["reply_urn"],))
+                    st.conn.commit()
             if dry_run:
                 return []
             pending = list(st.replies_with_status("new", "failed", max_attempts=3))
@@ -1130,10 +1161,14 @@ class Autopilot:
                     row = todo[int(d["i"])]
                 except (KeyError, ValueError, IndexError, TypeError):
                     continue
-                if str(d.get("action", "")).lower() != "reply":
-                    st.update_reply(row["reply_urn"], status="closed", reason=str(d.get("reason", "conversation concluded"))[:200])
-                    st.add_log("reply_closed", f"{row['author']}: {str(d.get('reason', ''))[:160]}", step="replies")
+                kind = "ack" if str(d.get("kind", "")).lower() == "ack" else "answer"
+                again = kind == "ack" and items[int(d["i"])]["already_answered_once"]   # never trade thank-yous back and forth
+                if str(d.get("action", "")).lower() != "reply" or again:
+                    why_closed = "only thanks again after your reply" if again else str(d.get("reason", "conversation concluded"))[:200]
+                    st.update_reply(row["reply_urn"], status="closed", reason=why_closed)
+                    st.add_log("reply_closed", f"{row['author']}: {why_closed[:160]}", step="replies")
                     continue
+                kinds[row["reply_urn"]] = kind
                 text = replies.tidy_reply(str(d.get("reply", "")))
                 why = replies.reply_problems(text, banned, sent)
                 if why:
@@ -1144,7 +1179,7 @@ class Autopilot:
             if not drafted:
                 return []
             verdicts = self.svc.text._json(commenting.reply_judge_prompt(
-                [{"i": i, "thread": items[i], "reply": t} for i, _, t in drafted]))
+                [{"i": i, "kind": kinds.get(r["reply_urn"], "answer"), "thread": items[i], "reply": t} for i, r, t in drafted]))
             keep = {int(v["i"]): v for v in (verdicts.get("verdicts") or []) if str(v.get("i", "")).lstrip("-").isdigit()}
             plan = []
             for i, row, text in drafted:
@@ -1160,9 +1195,12 @@ class Autopilot:
                     st.add_log("reply_rejected", f"{row['author']}: editor said no ({(v or {}).get('reason', 'no verdict')}): {text[:120]}", step="replies")
             return plan[:left]
 
+        kinds: dict[str, str] = {}
+
         def on_sent(n: dict[str, Any], text: str, ok: bool) -> None:
             if ok:
-                st.update_reply(n["reply_urn"], status="answered", my_reply=text, replied_at=time.time())
+                st.update_reply(n["reply_urn"], status="answered", my_reply=text, replied_at=time.time(),
+                                reason=kinds.get(n["reply_urn"], "answer"))
                 st.bump_usage("reply_sent", cfg.replies_daily_cap)
                 st.add_log("reply_sent", f"to {n['author']}: {text}", step="replies")
             else:
@@ -1170,19 +1208,27 @@ class Autopilot:
                 st.add_log("reply_failed", f"could not reply to {n['author']}", step="replies")
 
         try:
-            res = asyncio.run(replies.run_session(self.svc.browser, owner, triage, cfg.replies_per_run, on_sent, dry_run=dry_run))
+            res = asyncio.run(replies.run_session(self.svc.browser, owner, triage, cfg.replies_per_run, on_sent, dry_run=dry_run,
+                                                  own_posts=own_posts))
         except LoginExpired as e:
             self._alert("session_expired", "LinkedIn browser login expired", str(e))
             return {"action": "login_expired"}
+        read = set(res.get("own_posts_read") or [])
+        if read:  # remember the comment count each post had when it was read, so it is opened again only when that changes
+            for p in own_posts:
+                if p["post_id"] in read:
+                    scanned_at[str(p["post_id"])] = p["comments"]
+            st.set_kv("own_comments_scanned", scanned_at)
         if not dry_run and (res["found"] or res["planned"]):
             st.add_log("reply_run", f"{res['found']} replies on the notifications page, {res['planned']} to answer, {res['sent']} sent, "
                        f"{res['failed']} failed" + (f" ({res['error']})" if res.get("error") else ""), step="replies")
         return res
 
     def watch_comments(self) -> dict[str, Any] | None:
-        """Score the conversation under the newest young post: comment quality, and how well the owner replied.
+        """Score the conversation under the newest young post: comment quality, and how well the comments were answered.
 
-        No reply is drafted or sent: the owner writes those. This only keeps track of how good the exchanges are.
+        This only keeps track of how good the exchanges are. The answers themselves are sent by `replies_if_due`
+        (owner decision 2026-12-21); the owner can still answer by hand, and a comment answered that way is left alone.
         """
         import asyncio
 
@@ -1210,7 +1256,7 @@ class Autopilot:
                            f"{res['reply_quality']}), {unanswered} unanswered")
         if unanswered and (before is None or res["comments"] > before["comments"]):
             self._alert("comments", "New comment on your LinkedIn post",
-                        f"{unanswered} comment(s) with no reply yet. Replying within the hour is the biggest reach lever.")
+                        f"{unanswered} comment(s) with no reply yet. The reply bot answers within about 20 minutes; your own reply is better still.")
         return res
 
     def _editor_score(self, draft_id: int) -> tuple[float, list[str]]:

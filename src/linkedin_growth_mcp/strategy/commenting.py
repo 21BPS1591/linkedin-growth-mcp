@@ -80,16 +80,21 @@ def judge_prompt(items: list[dict[str, Any]]) -> str:
     ])
 
 
+# Owner decision 2026-12-21: everyone who writes gets an answer, on the owner's own posts and under the owner's comments.
+# (Before that, thanks and agreement were closed without a reply: 27 of 28 incoming replies got none.)
 REPLY_RULES = (
-    "You answer people who replied under the owner's own LinkedIn comment on THEIR post. Decide for each thread: "
-    "action 'reply' only when the latest message gives something real to answer: a question, a disagreement, a request for "
-    "detail, or a new point the owner can add to in a way that helps them. Action 'close' when the conversation has reached "
-    "its natural end: thanks, agreement, praise, a polite sign-off, an emoji or one-word reaction, a generic line that asks "
-    "nothing, or the point has been made and another turn adds nothing. Closing is the right call more often than not; "
-    "never reply just to have the last word. Do not reply to a message that looks automated. "
-    "A reply is 8 to 45 words, one to three short sentences, plain simple English, first person, answers exactly what was "
-    "said, and is warm and direct. Do not start with the person's name, praise or thanks (no 'Great point', 'Thanks for', "
-    "'Absolutely', 'Well said'). Do not repeat what the owner already said earlier in the thread. "
+    "You answer people who wrote to the owner on LinkedIn. Each thread says `where`: 'comment on the owner's own post' "
+    "(they commented on a post the owner wrote; post_excerpt is the owner's post) or 'reply under the owner's comment' "
+    "(on someone else's post). EVERY real person gets an answer: use action 'reply' and set `kind`. "
+    "kind 'answer' when the latest message holds a question, a disagreement, a request for detail, an example of their own "
+    "or any point to build on: answer exactly that in 8 to 45 words, one to three short sentences. "
+    "kind 'ack' when it is only thanks, agreement, praise or an emoji: reply in 5 to 18 words, one sentence, that picks up "
+    "the specific thing they said or liked and adds one small useful detail; no question, nothing generic. "
+    "Use action 'close' ONLY when: the message looks automated, is spam, sells something or is abusive; or turns_left is 0; "
+    "or `already_answered_once` is true and the latest message is again only thanks, agreement or an emoji (never trade "
+    "thank-yous back and forth). "
+    "Write plain simple English, first person, warm and direct. Do not start with the person's name, praise or thanks "
+    "(no 'Great point', 'Thanks for', 'Absolutely', 'Well said'). Do not repeat what the owner already said earlier in the thread. "
     "No emojis, hashtags, links, mentions, dashes or sales talk. Do not invent any personal experience, result, employer or "
     "number: use only OWNER FACTS and what is in the thread; if the honest answer is that you do not know, say so briefly. "
     "Leave out a closing question unless the conversation truly needs one more turn."
@@ -106,7 +111,8 @@ def reply_prompt(threads: list[dict[str, Any]], owner_facts: str, voice: str, re
         "OWNER FACTS (the only personal facts you may use): " + (owner_facts[:1500] or "none"),
         "VOICE NOTES: " + (voice[:500] or "plain, specific, no hype"),
         "THREADS (JSON): " + json.dumps(threads, ensure_ascii=False),
-        'Return JSON only: {"decisions":[{"i":<thread index>,"action":"reply"|"close","reason":"<short>","reply":"<text, empty when closing>"}]}.',
+        'Return JSON only: {"decisions":[{"i":<thread index>,"action":"reply"|"close","kind":"answer"|"ack","reason":"<short>",'
+        '"reply":"<text, empty when closing>"}]}.',
     ])
 
 
@@ -117,7 +123,9 @@ def reply_judge_prompt(items: list[dict[str, Any]]) -> str:
         "For each item decide keep=true only if ALL hold: (1) it answers what the other person actually said; (2) it adds "
         "something useful, not filler, thanks or praise; (3) it does not invent personal experience, results or numbers; "
         "(4) it is polite and does not argue for the sake of it; (5) it does not repeat the owner's earlier lines; "
-        "(6) it reads like a person, not AI filler. Score 1 to 10; 8 or more only for replies you would be happy to send yourself.",
+        "(6) it reads like a person, not AI filler. Score 1 to 10; 8 or more only for replies you would be happy to send yourself. "
+        "An item with kind 'ack' answers a message that was only thanks or agreement: for it, rule (2) is met by one short "
+        "sentence that picks up something specific the person said; it must not be a bare 'thanks' or a generic line.",
         "ITEMS (JSON): " + json.dumps(items, ensure_ascii=False),
         'Return JSON only: {"verdicts":[{"i":<index>,"score":<1-10>,"keep":true|false,"reason":"<short>"}]}.',
     ])

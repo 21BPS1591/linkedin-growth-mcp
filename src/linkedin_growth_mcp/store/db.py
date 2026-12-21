@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS conversation_quality (
     reply_quality REAL,
     detail TEXT NOT NULL
 );
--- Replies other people leave under the owner's comments on THEIR posts, and what the owner answered. One row per incoming reply.
+-- What other people write to the owner, and what was answered: replies under the owner's comments on THEIR posts, and comments
+-- on the owner's own posts (origin). One row per incoming message.
 CREATE TABLE IF NOT EXISTS comment_replies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     reply_urn TEXT NOT NULL UNIQUE,
@@ -71,7 +72,8 @@ CREATE TABLE IF NOT EXISTS comment_replies (
     my_reply TEXT,
     reason TEXT,
     replied_at REAL,
-    attempts INTEGER NOT NULL DEFAULT 0
+    attempts INTEGER NOT NULL DEFAULT 0,
+    origin TEXT NOT NULL DEFAULT 'their_post'   -- their_post: a reply under the owner's comment; own_post: a comment on the owner's post
 );
 CREATE TABLE IF NOT EXISTS post_tags (
     post_id INTEGER NOT NULL REFERENCES posts(id),
@@ -232,6 +234,8 @@ class Store:
         # An idea whose draft went out is 'published'. Until this was fixed nothing ever set that status, so every posted
         # idea stayed 'drafted' and the idea generator's "recently published" list was always empty. Safe to repeat.
         self.conn.execute("UPDATE ideas SET status='published' WHERE status='drafted' AND draft_id IN (SELECT draft_id FROM posts)")
+        if "origin" not in {r[1] for r in self.conn.execute("PRAGMA table_info(comment_replies)")}:  # databases made before 2026-12-21
+            self.conn.execute("ALTER TABLE comment_replies ADD COLUMN origin TEXT NOT NULL DEFAULT 'their_post'")
         self.conn.commit()
 
     def _open(self) -> sqlite3.Connection:
@@ -694,12 +698,20 @@ class Store:
     def add_incoming_reply(self, n: dict[str, Any]) -> bool:
         """Record one incoming reply. False when it was already recorded."""
         cur = self.conn.execute(
-            "INSERT OR IGNORE INTO comment_replies(reply_urn,comment_urn,author,reply_text,my_comment,post_text,href,seen_at) "
-            "VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO comment_replies(reply_urn,comment_urn,author,reply_text,my_comment,post_text,href,seen_at,origin) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
             (n["reply_urn"], n["comment_urn"], n["author"], n["reply_text"], n.get("my_comment", ""), n.get("post_text", "")[:3000],
-             n.get("href", ""), time.time()))
+             n.get("href", ""), time.time(), n.get("origin", "their_post")))
         self.conn.commit()
         return cur.rowcount > 0
+
+    def latest_comment_counts(self) -> dict[int, int]:
+        """Comments on each post at its most recent stored reading (hourly snapshot, checkpoint or comment check)."""
+        out = {r[0]: r[1] or 0 for r in self.conn.execute(
+            "SELECT post_id, comments FROM metrics_log WHERE id IN (SELECT MAX(id) FROM metrics_log GROUP BY post_id)")}
+        for r in self.conn.execute("SELECT post_id, MAX(comments) FROM conversation_quality GROUP BY post_id"):
+            out[r[0]] = max(out.get(r[0], 0), r[1] or 0)
+        return out
 
     def replies_with_status(self, *statuses: str, max_attempts: int = 99) -> list[sqlite3.Row]:
         marks = ",".join("?" * len(statuses))

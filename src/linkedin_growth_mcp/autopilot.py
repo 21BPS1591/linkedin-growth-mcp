@@ -1456,7 +1456,13 @@ class Autopilot:
             "2 for 'career'. VARIETY RULE: at most ONE idea may be about the owner's own projects (expense app, 24-hour pipeline, "
             "scholarship reporting, internships); the others must teach something general and new: a specific DAX, SQL, Excel or Power "
             "BI technique, a finance or business concept explained through data, a common analyst mistake, a tool comparison, an "
-            "industry or AI-tool development, or career advice that does not retell a project. Each idea needs an angle clearly "
+            "industry or AI-tool development, or career advice that does not retell a project. "
+            # Career posts reach about 50% further than the rest but go to freshers; fintech posts reach the wrong readers.
+            # A career post about getting into payments analytics carries the career reach to the fintech audience.
+            "BRIDGE RULE: when 'career' is allowed, exactly ONE of the career ideas must be about getting an analyst job at a "
+            "payments or fintech company: which metrics or flows to learn, how to practise on public data, how to prepare for "
+            "that interview. It is advice built on widely documented behaviour: no figures, and never a claim that the owner "
+            "works or worked at a payments company. Each idea needs an angle clearly "
             "different from every title already posted. Each idea must be buildable from the STORY BANK or from widely documented facts: never assume a "
             "number, employer detail or result that is not in the bank. No dashes, no links, no names of people. "
             "Return JSON: {\"ideas\": [{\"series\": str, \"title\": str (max 100 chars), \"brief\": str (1-2 sentences: the angle "

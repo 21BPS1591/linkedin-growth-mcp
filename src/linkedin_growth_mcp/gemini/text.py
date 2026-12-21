@@ -183,6 +183,11 @@ class GeminiText:
                    "about 'a customer', 'a merchant' or 'you', never as the author's own story), then show the metric or step "
                    "behind it. The closing question must be one any reader can answer from their own experience as a customer "
                    "or as an analyst in any field; never ask which internal code, metric or tool the reader tracks. "
+                   # An outside summary with no opinion gives a reader nothing to answer. A stated view does, and
+                   # "what I would check" is a view, not a claimed experience, so it passes the invented-experience gate.
+                   "OWN VIEW: include one or two short first-person sentences saying what you would check first on this "
+                   "topic and why (worded as 'I would ...', a view about the future, never as something you did or saw). "
+                   "It must follow from the FACTS and add a reason, not repeat them. "
                    if idea.get("series") in ("fintech", "product_breakdown") else "")
                 + "For stocks/IPOs: education and analysis only, no buy/sell/hold "
                 "advice or price targets, label GMP as unofficial, and end with a one-line 'not investment advice' note.\n\n"

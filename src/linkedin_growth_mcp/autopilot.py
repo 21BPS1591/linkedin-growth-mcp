@@ -1301,8 +1301,10 @@ class Autopilot:
             st.add_log("connect_paused", f"LinkedIn showed a limit ({res['limit'][:160]}); no invitations for {connect.PAUSE_DAYS} days", step="connect")
             self._alert("connect_limit", "Connection requests paused",
                         f"LinkedIn showed a limit, so no invitations are sent for {connect.PAUSE_DAYS} days.")
-        else:
-            pages[kw] = page_no   # the next session with this keyword opens the following result page
+        elif res["fit"] <= res["sent"] + res["failed"]:
+            # everyone who fits on this result page has been invited: the keyword moves on to the next page. Otherwise the
+            # same page is opened again next time (people searches are the scarce thing on a free account)
+            pages[kw] = page_no
             st.set_kv("connect_kw_page", pages)
         skipped = "; not invited: " + ", ".join(f"{n} {w}" for w, n in sorted(why_not.items(), key=lambda x: -x[1])) if why_not else ""
         st.add_log("connect_run", f"'{kw}' page {page_no}: {res['seen']} people seen, {res['fit']} fit, {res['sent']} invited, "

@@ -87,8 +87,14 @@ def test_invitations_respect_the_caps_and_nobody_is_invited_twice(tmp_path, monk
     assert invited2 == ["E", "F"] and store2.usage_today("connect_sent") == 5      # the daily cap of 5 stops the third
     ap3, _, invited3 = _autopilot(tmp_path, monkeypatch, PEOPLE)
     assert ap3.connect_if_due(force=True) is None and invited3 == []
-    # a different keyword each session, and the first keyword continues on page 2 next time
-    assert store2.get_kv("connect_kw_page") == {connect.KEYWORDS[0]: 1, connect.KEYWORDS[1]: 1}
+    # people who fit are still left on both result pages, so neither keyword moves on to its next page yet
+    assert not store2.get_kv("connect_kw_page")
+
+
+def test_a_keyword_moves_to_its_next_page_only_when_the_page_is_used_up(tmp_path, monkeypatch):
+    ap, store, invited = _autopilot(tmp_path, monkeypatch, PEOPLE[:2])   # one person fits, and is invited
+    ap.connect_if_due(force=True)
+    assert invited == ["A"] and store.get_kv("connect_kw_page") == {connect.KEYWORDS[0]: 1}
 
 
 def test_a_linkedin_limit_pauses_everything_for_a_week(tmp_path, monkeypatch):

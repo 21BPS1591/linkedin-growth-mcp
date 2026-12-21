@@ -51,6 +51,10 @@ class Config:
     replies_per_run: int = 3  # most replies in one browser session
     replies_max_turns: int = 4  # most replies the owner sends in one thread before it is closed
     replies_check_minutes: int = 20  # minimum gap between two looks at the notifications
+    connect: bool = False  # send a few connection requests a day to fintech and payments people (live mode only; set CONNECT=true)
+    connect_daily_cap: int = 5  # most invitations per day (a weekly cap of 25 also applies, see linkedin/connect.py)
+    connect_per_run: int = 3  # most invitations in one browser session (one people search)
+    connect_gap_minutes: int = 180  # minutes between two sessions
     comment_watch_hours: int = 36  # how long after publishing a post is checked for new comments
     comment_check_minutes: int = 120  # minimum gap between two comment checks (each one costs a browser page)
     # One Gemini key per kind of work, so one key's quota is never spent on another's job. The account fields only record
@@ -222,6 +226,10 @@ def load_config() -> Config:
         replies_daily_cap=int(_env("REPLIES_DAILY_CAP", "15")),
         replies_per_run=int(_env("REPLIES_PER_RUN", "3")),
         replies_max_turns=int(_env("REPLIES_MAX_TURNS", "4")),
+        connect=_env("CONNECT", "false").lower() in ("1", "true", "yes", "on"),
+        connect_daily_cap=min(int(_env("CONNECT_DAILY_CAP", "5")), 10),  # never more than 10, whatever the setting says
+        connect_per_run=int(_env("CONNECT_PER_RUN", "3")),
+        connect_gap_minutes=int(_env("CONNECT_GAP_MINUTES", "180")),
         replies_check_minutes=int(_env("REPLIES_CHECK_MINUTES", "20")),
         comment_watch_hours=int(_env("COMMENT_WATCH_HOURS", "36")),
         comment_check_minutes=int(_env("COMMENT_CHECK_MINUTES", "120")),

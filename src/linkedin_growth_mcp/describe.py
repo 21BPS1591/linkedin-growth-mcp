@@ -58,6 +58,12 @@ def posting_rules(cfg: Config, mix_override: object = None) -> list[tuple[str, s
                                 f"{engage.MAX_AGE_HOURS // 24} days old; each session starts with a fintech search), at most {cfg.engage_daily_cap} a day, "
                                 f"the first when the laptop opens, one per author a week, {cfg.engage_hours[0]}:00 to {cfg.engage_hours[1]}:00"
                                 if cfg.engage else "off")),
+        ("Reply automation", (f"on: everyone who comments on the owner's posts or replies under the owner's comments gets an answer "
+                              f"(a plain thank-you gets one short answer, once), at most {cfg.replies_daily_cap} a day; spam and "
+                              "sales messages are skipped" if cfg.replies else "off")),
+        ("Connection requests", (f"on: 2nd-degree fintech and payments people in India, no note, at most {cfg.connect_daily_cap} a day "
+                                 "and 25 a week, nobody twice; stops for a week if LinkedIn shows a limit"
+                                 if cfg.connect else "off (set CONNECT=true)")),
         ("Opener gate", f"a draft whose first {gates.OPENER_WORDS} words match any of the last {gates.RECENT_OPENERS} posts is redrafted"),
         ("Repeat gates", f"a {gates.PHRASE_WORDS}-word phrase already used in {gates.PHRASE_POSTS} of the last {gates.RECYCLE_WINDOW} posts "
                          f"is redrafted; a figure of {gates.FIGURE_MIN}+ already told in {gates.FIGURE_POSTS} of them earns one rewrite; "

@@ -276,6 +276,12 @@ def autopilot_status() -> dict[str, Any]:
 
 
 @mcp.tool
+def connection_requests(limit: int = 30) -> dict[str, Any]:
+    """Connection requests the autopilot sent to fintech and payments people: today's and this week's counts, whether it is paused, and the latest names."""
+    return svc.connection_requests(limit)
+
+
+@mcp.tool
 def set_autonomy(mode: str) -> dict[str, Any]:
     """off | shadow (run everything, publish nothing) | live (publish posts that pass every gate)."""
     return svc.autopilot.set_mode(mode)
@@ -452,6 +458,13 @@ async def _serve_http(host: str, port: int) -> None:
     # replies to the owner's comments: look at the notifications every 5 minutes; the spacing is enforced inside
     sched.add_job(_replies, "interval", minutes=5, id="replies", max_instances=1, coalesce=True,
                   next_run_time=datetime.now() + timedelta(seconds=150))
+
+    async def _connect():
+        await asyncio.to_thread(svc.autopilot.connect_if_due)
+
+    # connection requests (only with CONNECT=true): polled every 10 minutes; the caps and the spacing are enforced inside
+    sched.add_job(_connect, "interval", minutes=10, id="connect", max_instances=1, coalesce=True,
+                  next_run_time=datetime.now() + timedelta(seconds=300))
 
     async def _scheduled():
         await asyncio.to_thread(svc.autopilot.publish_scheduled)

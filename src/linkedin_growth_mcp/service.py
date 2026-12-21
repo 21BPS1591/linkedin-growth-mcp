@@ -533,6 +533,21 @@ class Service:
         self.store.add_log("topic_mix", "weekly mix set to " + ", ".join(f"{v:g} {g}" for g, v in topics.targets(clean).items() if g != "ipo"))
         return self.topic_mix()
 
+    def connection_requests(self, limit: int = 30) -> dict[str, Any]:
+        """What the connection-request automation has done (linkedin/connect.py)."""
+        from .linkedin import connect
+
+        paused = float(self.store.get_kv("connect_paused_until", 0))
+        return {
+            "enabled": self.cfg.connect,
+            "sent_today": self.store.usage_today("connect_sent"), "daily_cap": self.cfg.connect_daily_cap,
+            "sent_last_7_days": self.store.connections_sent_since(time.time() - 7 * 86400), "weekly_cap": connect.WEEKLY_CAP,
+            "paused_until": time.strftime("%Y-%m-%d %H:%M", time.localtime(paused)) if paused > time.time() else None,
+            "latest": [{"name": r["name"], "headline": r["headline"], "status": r["status"], "search": r["keyword"],
+                        "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(r["sent_at"]))}
+                       for r in self.store.connection_rows(limit)],
+        }
+
     def schedule_publish(self, draft_id: int, at: str) -> dict[str, Any]:
         """Publish this exact draft at a local date-time (ISO, e.g. 2026-11-04T18:07). The server does it, no session needed."""
         from datetime import datetime

@@ -1236,6 +1236,79 @@ class Autopilot:
                        f"{res['failed']} failed" + (f" ({res['error']})" if res.get("error") else ""), step="replies")
         return res
 
+    def connect_if_due(self, dry_run: bool = False, force: bool = False) -> dict[str, Any] | None:
+        """Send a few connection requests to people who work in fintech and payments (owner decision 2026-12-21).
+
+        Live mode only, and only with CONNECT=true. One people search per session (2nd-degree connections in India), at
+        most `connect_per_run` invitations from it, `connect_daily_cap` a day and 25 in any 7 days, never the same person
+        twice, no note. If LinkedIn shows any invitation or search limit, everything stops for a week and the owner is told."""
+        from .linkedin import connect
+        from .linkedin.browser import LoginExpired
+
+        cfg, st = self.cfg, self.store
+        now = datetime.now()
+        if not force and (not cfg.connect or self.mode() != "live"
+                          or not (max(cfg.engage_hours[0], 9) <= now.hour < min(cfg.engage_hours[1], 21))):
+            return None
+        if time.time() < float(st.get_kv("connect_paused_until", 0)):
+            return None
+        left = min(cfg.connect_daily_cap - st.usage_today("connect_sent"),
+                   connect.WEEKLY_CAP - st.connections_sent_since(time.time() - 7 * 86400))
+        if left <= 0:
+            return None
+        if not force and time.time() - float(st.get_kv("connect_last_run", 0)) < cfg.connect_gap_minutes * 60:
+            return None
+        st.set_kv("connect_last_run", time.time())
+        try:
+            st.bump_usage("connect_page", connect.MAX_SEARCHES_PER_DAY)
+        except RuntimeError:
+            return None
+        pages = st.get_kv("connect_kw_page", {}) or {}
+        runs = int(st.get_kv("connect_runs", 0))
+        st.set_kv("connect_runs", runs + 1)
+        kw, page_no = connect.keyword_for(runs, pages)
+        known = st.connection_keys()
+        banned = st.get_kv("banned_terms", []) or []
+        why_not: dict[str, int] = {}
+
+        def pick(people: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            chosen = []
+            for p in people:
+                why = "already invited" if p["key"] in known else connect.fit_reason(p, banned)
+                if why:
+                    why_not[why] = why_not.get(why, 0) + 1
+                else:
+                    chosen.append(p)
+            return chosen
+
+        def on_sent(p: dict[str, Any], ok: bool) -> None:
+            st.add_connection_request(p, kw, ok)
+            if ok:
+                st.bump_usage("connect_sent", cfg.connect_daily_cap)
+                st.add_log("connect_sent", f"{p['name']}: {p.get('headline', '')[:160]}", step="connect")
+            else:
+                st.add_log("connect_failed", f"could not invite {p['name']} (not tried again)", step="connect")
+
+        try:
+            res = asyncio.run(connect.run_session(self.svc.browser, kw, page_no, pick, min(left, cfg.connect_per_run), on_sent, dry_run=dry_run))
+        except LoginExpired as e:
+            self._alert("session_expired", "LinkedIn browser login expired", str(e))
+            return {"action": "login_expired"}
+        if dry_run:
+            return res
+        if res.get("limit"):
+            st.set_kv("connect_paused_until", time.time() + connect.PAUSE_DAYS * 86400)
+            st.add_log("connect_paused", f"LinkedIn showed a limit ({res['limit'][:160]}); no invitations for {connect.PAUSE_DAYS} days", step="connect")
+            self._alert("connect_limit", "Connection requests paused",
+                        f"LinkedIn showed a limit, so no invitations are sent for {connect.PAUSE_DAYS} days.")
+        else:
+            pages[kw] = page_no   # the next session with this keyword opens the following result page
+            st.set_kv("connect_kw_page", pages)
+        skipped = "; not invited: " + ", ".join(f"{n} {w}" for w, n in sorted(why_not.items(), key=lambda x: -x[1])) if why_not else ""
+        st.add_log("connect_run", f"'{kw}' page {page_no}: {res['seen']} people seen, {res['fit']} fit, {res['sent']} invited, "
+                   f"{res['failed']} failed" + (f" ({res['error']})" if res.get("error") else "") + skipped, step="connect")
+        return res
+
     def watch_comments(self) -> dict[str, Any] | None:
         """Score the conversation under the newest young post: comment quality, and how well the comments were answered.
 

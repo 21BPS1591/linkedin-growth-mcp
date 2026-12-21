@@ -75,6 +75,16 @@ CREATE TABLE IF NOT EXISTS comment_replies (
     attempts INTEGER NOT NULL DEFAULT 0,
     origin TEXT NOT NULL DEFAULT 'their_post'   -- their_post: a reply under the owner's comment; own_post: a comment on the owner's post
 );
+-- Connection requests the autopilot sent (linkedin/connect.py). One row per person, so nobody is invited twice.
+CREATE TABLE IF NOT EXISTS connection_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_key TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    headline TEXT NOT NULL DEFAULT '',
+    keyword TEXT NOT NULL DEFAULT '',
+    sent_at REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'sent'   -- sent | failed
+);
 CREATE TABLE IF NOT EXISTS post_tags (
     post_id INTEGER NOT NULL REFERENCES posts(id),
     tag TEXT NOT NULL,
@@ -728,6 +738,24 @@ class Store:
         if sets:
             self.conn.execute(f"UPDATE comment_replies SET {', '.join(k + '=?' for k in sets)} WHERE reply_urn=?", (*sets.values(), reply_urn))
             self.conn.commit()
+
+    # --- connection requests ---
+    def add_connection_request(self, p: dict[str, Any], keyword: str, ok: bool) -> None:
+        self.conn.execute(
+            "INSERT INTO connection_requests(profile_key,name,headline,keyword,sent_at,status) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(profile_key) DO UPDATE SET status=excluded.status, sent_at=excluded.sent_at",
+            (p["key"], p["name"], (p.get("headline") or "")[:300], keyword, time.time(), "sent" if ok else "failed"))
+        self.conn.commit()
+
+    def connection_keys(self) -> set[str]:
+        """Everyone already invited, or tried and failed: they are not picked again."""
+        return {r[0] for r in self.conn.execute("SELECT profile_key FROM connection_requests")}
+
+    def connections_sent_since(self, ts: float) -> int:
+        return int(self.conn.execute("SELECT COUNT(*) FROM connection_requests WHERE status='sent' AND sent_at>?", (ts,)).fetchone()[0])
+
+    def connection_rows(self, limit: int = 50) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM connection_requests ORDER BY sent_at DESC LIMIT ?", (limit,)).fetchall()
 
     # --- autopilot log ---
     def add_log(self, action: str, detail: str = "", ipo_id: int | None = None, step: str | None = None,

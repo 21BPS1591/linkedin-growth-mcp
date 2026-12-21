@@ -171,7 +171,8 @@ async def run_session(browser: LinkedInBrowser, owner: str, triage: Callable[[li
                                        "plan": [(n["author"], t) for n, t in plan]}
                 if dry_run:
                     return res
-                for n, text in plan[:limit]:
+                todo = plan[:limit]
+                for i, (n, text) in enumerate(todo):
                     try:
                         ok = await send_reply(page, n, text)
                     except LoginExpired:
@@ -183,7 +184,8 @@ async def run_session(browser: LinkedInBrowser, owner: str, triage: Callable[[li
                     res["sent" if ok else "failed"] += 1
                     if res["failed"] >= 2:
                         break
-                    await asyncio.sleep(random.uniform(40, 90))
+                    # long pause only between two replies; after the last one it just held the browser lock
+                    await asyncio.sleep(random.uniform(40, 90) if i < len(todo) - 1 else random.uniform(3, 6))
                 return res
             finally:
                 await ctx.close()

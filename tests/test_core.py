@@ -1001,7 +1001,10 @@ def test_interview_voice_and_scorecard_helpers():
 def test_formula_hint_rotates_and_never_sets_opener():
     from linkedin_growth_mcp.strategy.formulas import formula_hint
     a, b = formula_hint("story", 0), formula_hint("story", 1)
-    assert a != b and "never copy wording or change the opening" in a
+    assert a != b and "never copy its wording" in a and "change the opening" in a
+    # a list post has more than one shape, and no hint carries a sentence that can be lifted into the post as is
+    lists = {formula_hint("listicle", n) for n in range(6)}
+    assert len(lists) >= 3 and not any("permission" in h for h in lists)
     assert formula_hint("unknown_style", 3) == ""
 
 

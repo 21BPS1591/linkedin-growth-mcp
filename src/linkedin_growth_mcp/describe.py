@@ -16,9 +16,14 @@ def topic_group(series: str | None) -> str:
     return topics.GROUP_OF.get(series or "story", series or "story")
 
 
-def scope(cfg: Config) -> str:
+def _mix(override: object = None) -> str:
+    """The weekly mix in force: topics.TARGET with the owner's re-weighting (kv "topic_targets"), if any."""
+    return ", ".join(f"{v:g} {k}" for k, v in topics.targets(override).items() if v > 0 and k != "ipo")
+
+
+def scope(cfg: Config, mix_override: object = None) -> str:
     """One line: what kinds of post may go out this week."""
-    mix = ", ".join(f"{v:g} {k}" for k, v in topics.TARGET.items() if v > 0 and k != "ipo")
+    mix = _mix(mix_override)
     if cfg.ipo_posts:
         ipo = f"up to {cfg.ipo_max_per_week} IPO posts (quality {cfg.ipo_min_quality:g}+)"
         if topics.TARGET.get("ipo", 0) > 0:
@@ -27,11 +32,12 @@ def scope(cfg: Config) -> str:
     return f"domain only: {mix} per week; IPO posts and the weekend scorecard are OFF (IPO_POSTS=false)"
 
 
-def posting_rules(cfg: Config) -> list[tuple[str, str]]:
+def posting_rules(cfg: Config, mix_override: object = None) -> list[tuple[str, str]]:
     """(label, detail) rows for the rules every domain post passes through, in the order they apply."""
     from . import autopilot  # imported here: autopilot pulls in the whole pipeline
 
     from .gemini import text as draft_text
+    from .linkedin import engage
 
     styles = sorted({a.split("|")[0] for a in autopilot.PILLAR_ARMS})
     hooks = sorted({a.split("|")[1] for a in autopilot.PILLAR_ARMS})
@@ -39,7 +45,7 @@ def posting_rules(cfg: Config) -> list[tuple[str, str]]:
     unused_hooks = sorted(set(HOOKS) - set(hooks))
     lo, hi = gates.GENERAL_LENGTH
     rows = [
-        ("Weekly mix", ", ".join(f"{v:g} {k}" for k, v in topics.TARGET.items() if v > 0 and k != "ipo")
+        ("Weekly mix", _mix(mix_override)
          + f" (weekdays only; every group retried at least every {topics.FLOOR_DAYS} days)"),
         ("Styles drawn", ", ".join(styles) + (f"; not drawn: {', '.join(not_drawn)}" if not_drawn else "")),
         ("Openers drawn", ", ".join(hooks) + (f"; not drawn: {', '.join(unused_hooks)}" if unused_hooks else "")),
@@ -48,10 +54,14 @@ def posting_rules(cfg: Config) -> list[tuple[str, str]]:
         ("Closer rule (prompt)", draft_text.CLOSER_RULE),
         ("Soft lint", ("a line over %d words or a last line" % gates.MAX_LINE_WORDS if gates.LINE_RULE_ENABLED else "a last line") + f" that is not a question earns one rewrite with hints; "
                       "a second miss is accepted, so these never cost the day's post"),
-        ("Comment automation", (f"on: one comment an hour on strong niche posts (25+ reactions, under 4 days old), at most {cfg.engage_daily_cap} a day, "
+        ("Comment automation", (f"on: one comment an hour on strong niche posts ({engage.MIN_REACTIONS}+ reactions, under "
+                                f"{engage.MAX_AGE_HOURS // 24} days old; each session starts with a fintech search), at most {cfg.engage_daily_cap} a day, "
                                 f"the first when the laptop opens, one per author a week, {cfg.engage_hours[0]}:00 to {cfg.engage_hours[1]}:00"
                                 if cfg.engage else "off")),
         ("Opener gate", f"a draft whose first {gates.OPENER_WORDS} words match any of the last {gates.RECENT_OPENERS} posts is redrafted"),
+        ("Repeat gates", f"a {gates.PHRASE_WORDS}-word phrase already used in {gates.PHRASE_POSTS} of the last {gates.RECYCLE_WINDOW} posts "
+                         f"is redrafted; a figure of {gates.FIGURE_MIN}+ already told in {gates.FIGURE_POSTS} of them earns one rewrite; "
+                         f"an idea that repeats a title posted in the last {topics.REPEAT_DAYS} days waits"),
         ("Form gates", f"{lo} to {hi} characters, at most {gates.MAX_HASHTAGS} hashtags, no links or mentions, no em or en dashes, "
                        "no advice wording, every number sourced from the story bank"),
         ("Attempts", f"up to {autopilot.MAX_BLOCKED_ATTEMPTS} drafts per day; editor score {cfg.editor_min_score:g}+ "
@@ -69,7 +79,7 @@ def jobs(cfg: Config, post_hour: int) -> list[tuple[str, str]]:
     from . import autopilot
 
     return [
-        ("Autopilot cycle", "every 60 min"),
+        ("Autopilot cycle", "every hour, on the hour (a late run after sleep is still carried out)"),
         ("Daily post slot", f"{post_hour}:00 (draft opens {autopilot.DRAFT_LEAD_MINUTES} min before)"),
         ("Weekend IPO scorecard", "Sat/Sun after the slot" if (cfg.ipo_posts and autopilot.WEEKLY_SCORECARD_ENABLED) else "off"),
         ("Market data sync", "hourly" if cfg.market_sync else "off"),

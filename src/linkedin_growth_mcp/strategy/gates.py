@@ -245,13 +245,102 @@ INVENTED_EXPERIENCE = re.compile(
     r"\byou have permission\b|\bI (ignored|admit|confess)", re.IGNORECASE)
 
 
+# Recycled content. Measured on the first 39 posts: one stock sentence ("You have permission to stop ...") sat in 12 of them
+# and the same two figures in 9 each, while reach from the owner's own network fell by two thirds. Followers see every post,
+# so a template or a figure they have already read several times is treated as a defect, like a repeated opener.
+RECYCLE_WINDOW = 15   # recent posts a draft is compared against
+PHRASE_WORDS = 5      # length of the word run that counts as "the same phrase"
+PHRASE_POSTS = 3      # a phrase already in this many recent posts is a template tic: hard gate
+FIGURE_POSTS = 4      # a figure already in this many recent posts has been told enough for now: soft (one redraft)
+FIGURE_MIN = 50       # smaller numbers are too common to mean 'the same story again'
+_WORD = re.compile(r"[a-z0-9']+")
+_FIGURE = re.compile(r"(?<![\w.,])\d[\d,]*(?:\.\d+)?(?![\w]|[.,]\d)")
+
+
+def _phrases(text: str) -> set[str]:
+    words = _WORD.findall(HASHTAG.sub(" ", text).lower())
+    return {" ".join(words[i:i + PHRASE_WORDS]) for i in range(len(words) - PHRASE_WORDS + 1)}
+
+
+def _figures(text: str) -> set[str]:
+    """Figures worth tracking: FIGURE_MIN or more, not a calendar year. Small ones ('3 steps', '10 minutes', '24 hours')
+    are ordinary writing and would only produce noise."""
+    out = set()
+    for tok in _FIGURE.findall(HASHTAG.sub(" ", text)):
+        norm = tok.replace(",", "")
+        try:
+            v = float(norm)
+        except ValueError:
+            continue
+        if v < FIGURE_MIN or (v.is_integer() and 1990 <= v <= 2100):
+            continue
+        out.add(norm)
+    return out
+
+
+def overused(recent_texts: list[str]) -> dict[str, list[str]]:
+    """What the last RECYCLE_WINDOW posts have already said too often: {'phrases': [...], 'figures': [...]}, most used first."""
+    recent = list(recent_texts)[-RECYCLE_WINDOW:]
+    p_count: dict[str, int] = {}
+    f_count: dict[str, int] = {}
+    for t in recent:
+        for p in _phrases(t):
+            p_count[p] = p_count.get(p, 0) + 1
+        for f in _figures(t):
+            f_count[f] = f_count.get(f, 0) + 1
+    phrases = sorted((p for p, n in p_count.items() if n >= PHRASE_POSTS), key=lambda p: (-p_count[p], p))
+    figures = sorted((f for f, n in f_count.items() if n >= FIGURE_POSTS), key=lambda f: (-f_count[f], f))
+    return {"phrases": phrases, "figures": figures}
+
+
+def merge_phrases(phrases: list[str]) -> list[str]:
+    """Overlapping word runs joined into the longest phrase they form, for showing to the model or the owner
+    ('you have permission to stop' + 'have permission to stop treating' -> 'you have permission to stop treating')."""
+    split = [p.split() for p in phrases]
+    heads = {tuple(w[:-1]): w for w in split}   # a run, looked up by its first PHRASE_WORDS-1 words
+    tails = {tuple(w[1:]) for w in split}
+    out = []
+    for w in split:
+        if tuple(w[:-1]) in tails:               # continues another run: it is shown as part of that one
+            continue
+        run, seen = list(w), {tuple(w)}
+        while (nxt := heads.get(tuple(run[-(PHRASE_WORDS - 1):]))) and tuple(nxt) not in seen:
+            seen.add(tuple(nxt))
+            run.append(nxt[-1])
+        out.append(" ".join(run))
+    return out or phrases[:1]
+
+
+def recycled(text: str, recent_texts: list[str] | None) -> dict[str, list[str]]:
+    """The overused phrases and figures this draft repeats (empty lists = fresh)."""
+    if not recent_texts:
+        return {"phrases": [], "figures": []}
+    used = overused(recent_texts)
+    mine_p, mine_f = _phrases(text), _figures(text)
+    return {"phrases": [p for p in used["phrases"] if p in mine_p], "figures": [f for f in used["figures"] if f in mine_f]}
+
+
+def recycled_figures_hint(text: str, recent_texts: list[str] | None) -> list[str]:
+    """Soft: a figure told in FIGURE_POSTS or more recent posts earns one redraft, never a block."""
+    figs = recycled(text, recent_texts)["figures"]
+    if not figs:
+        return []
+    return [f"repeats figures readers have seen in at least {FIGURE_POSTS} recent posts ({', '.join(figs[:5])}): build the post "
+            "on a different fact from FACTS, or make the point without these figures"]
+
+
 def check_general(text: str, banned_terms: list[str] | None = None, facts: str = "",
-                  recent_openers: list[str] | None = None, outside_analyst: bool = False) -> list[str]:
+                  recent_openers: list[str] | None = None, outside_analyst: bool = False,
+                  recent_texts: list[str] | None = None) -> list[str]:
     """Gates for non-IPO posts: no verified-facts pack exists, so only form, safety and wording are checked."""
     fails: list[str] = []
     dup = repeated_opener(text, recent_openers or [])
     if dup:
         fails.append(f"opens like a recent post ('{dup[:40]}'): write a different first line")
+    stock = merge_phrases(recycled(text, recent_texts)["phrases"])
+    if stock:
+        fails.append(f"reuses wording from at least {PHRASE_POSTS} recent posts ('{stock[0]}'"
+                     + (f", '{stock[1]}'" if len(stock) > 1 else "") + "): say it in new words and use a different structure")
     bad_terms = banned_term_hits(text, banned_terms)
     if bad_terms:
         fails.append(f"mentions off-limits terms: {bad_terms[:6]}")

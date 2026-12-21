@@ -16,15 +16,16 @@ from .keys import KeyMissing, count_model_use, model_at_daily_limit, rpm_guard, 
 from .retry import with_retry
 
 
-# Opener and closer rules for every drafted post. Set from the account's own results (Nov 2026: the three posts with the
-# most reach all opened with one specific number or claim). The dashboard shows these lines verbatim.
+# Opener and closer rules for every drafted post. The dashboard shows these lines verbatim.
+# The rule used to quote the three best openers; the model then cloned them ("1,000 manual expense entries a month was the
+# bottleneck", "400 students was the number", "3 client dashboards ...") and the same opening kept coming back. It now
+# describes the job of the line and asks for a different shape than the recent posts used.
 OPENER_RULE = (
     "the feed shows only the first 210 characters, so this line decides reach: one line, under 20 words, that names ONE "
-    "specific thing from FACTS or the BRIEF (a count, a tool, a job title, a before/after) and what was at stake. The three "
-    "best posts so far opened: '1,000 manual expense approvals every month was the bottleneck...', '4 roles in my path from "
-    "intern to full-time analyst taught me...', 'Most fresher resume bullets get ignored because...'. Never open with "
-    "'I used to think', 'Are you still', 'Should you', a greeting, or the first words of any RECENT POST. No vague question "
-    "as the first line."
+    "specific thing from FACTS or the BRIEF (a count, a tool, a job title, a before/after) and what was at stake for the "
+    "reader. Use a DIFFERENT shape from the RECENT POSTS: if they opened with a number, open with a plain claim, a moment "
+    "or a consequence instead. Never open with 'I used to think', 'Are you still', 'Should you', a greeting, or the first "
+    "words of any RECENT POST. No vague question as the first line."
 )
 CLOSER_RULE = ("end with one short punchy line that lands the point, then ONE question the reader can answer in under ten "
                "words from their own experience (never 'what do you think?').")
@@ -134,6 +135,7 @@ class GeminiText:
         banned_terms: list[str] | None = None,
         voice_block: str = "",
         formula_hint: str = "",
+        avoid: dict[str, list[str]] | None = None,
     ) -> dict[str, Any]:
         hints_block = (
             "YOUR PREVIOUS DRAFT WAS REJECTED. Fix every one of these problems:\n"
@@ -143,6 +145,14 @@ class GeminiText:
             "AUDIENCE FEEDBACK RULES (learned from real comments on earlier posts - follow them, they override "
             "your default style):\n" + "\n".join(f"- {r}" for r in rules) + "\n\n"
         ) if rules else ""
+        avoid_block = ""
+        if avoid and (avoid.get("phrases") or avoid.get("figures")):
+            avoid_block = (
+                "ALREADY OVERUSED IN RECENT POSTS (the same followers read every post, so these now read as a template):\n"
+                + ("".join(f"- do not write: '{p}'\n" for p in avoid.get("phrases", [])[:8]))
+                + (f"- figures told several times already, build this post on other facts: {', '.join(avoid['figures'][:8])}\n"
+                   if avoid.get("figures") else "")
+                + "Use a different sentence pattern and a different part of FACTS than those posts did.\n\n")
         examples = "\n---\n".join(top_posts[:3]) or "(none yet)"
         recent = "\n---\n".join(recent_posts[:5]) or "(none yet)"
         topic = ""
@@ -160,15 +170,25 @@ class GeminiText:
                    "work (no 'I recently...', 'cut my time by half') unless the BRIEF states it. Teach from widely documented "
                    "behaviour and write from the reader's point of view. ")
                 + ("This is an OUTSIDE ANALYST post about a fintech or payments topic, built only from the FACTS above, which are public. "
-                   "Never say or imply the author works at, or has inside data from, any company named. Use phrases like 'publicly', "
-                   "'from the outside', 'what I would track'. Structure it as: the one metric or flow that matters, where it can break, "
-                   "and what an analyst would measure about it. Plain words, no jargon pile-up. No investment advice. "
+                   "Never say or imply the author works at, or has inside data from, any company named. Make it clear once, in "
+                   "your own words, that this is an outside view built on public information (word it differently from the "
+                   "RECENT POSTS). Cover: the one metric or flow that matters, where it can break, and what an analyst would "
+                   "measure about it; choose the order and layout that suit this topic rather than a fixed template. Plain words, "
+                   "no jargon pile-up. No investment advice. "
+                   # The first four fintech posts all closed with a question only a payments insider could answer ("Which
+                   # payment decline code do you track most closely?") and drew 0 comments; their readers were mostly
+                   # analysts and engineers in IT services, not payments staff.
+                   "READERS: most are analysts and people who USE payments, not people who work inside a payments company. "
+                   "Start from the customer's or merchant's side of the topic (what a person sees when it goes wrong, written "
+                   "about 'a customer', 'a merchant' or 'you', never as the author's own story), then show the metric or step "
+                   "behind it. The closing question must be one any reader can answer from their own experience as a customer "
+                   "or as an analyst in any field; never ask which internal code, metric or tool the reader tracks. "
                    if idea.get("series") in ("fintech", "product_breakdown") else "")
                 + "For stocks/IPOs: education and analysis only, no buy/sell/hold "
                 "advice or price targets, label GMP as unofficial, and end with a one-line 'not investment advice' note.\n\n"
             )
         prompt = (
-            topic + rules_block + hints_block + voice_block + formula_hint +
+            topic + rules_block + hints_block + avoid_block + voice_block + formula_hint +
             "Write one LinkedIn post for this person, in their voice.\n"
             f"STYLE: {style} - {STYLES[style]}\nHOOK: {hook} - {HOOKS[hook]}\n"
             f"OPENER: {OPENER_RULE}\nLINES: {LINE_RULE}\nCLOSER: {CLOSER_RULE}\n"
@@ -179,7 +199,8 @@ class GeminiText:
             "Return JSON: {\"text\": str, \"image_prompt\": str}. The image_prompt describes a clean, "
             "professional image that supports the post and contains NO text or letters.\n\n"
             f"PROFILE:\n{json.dumps(profile, indent=2)[:6000]}\n\nINTERESTS:\n{json.dumps(interests, indent=2)}\n\n"
-            f"BEST PAST POSTS (imitate what works):\n{examples}\n\nRECENT POSTS (avoid repeating):\n{recent}"
+            "BEST PAST POSTS (study WHY the first line and the structure worked; never reuse their topic, story, figures, "
+            f"sentences or opening):\n{examples}\n\nRECENT POSTS (do not repeat their topic, opening, structure or stock phrases):\n{recent}"
         )
         return self._json(prompt)
 

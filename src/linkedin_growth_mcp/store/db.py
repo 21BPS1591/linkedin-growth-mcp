@@ -229,6 +229,10 @@ class Store:
         if self._path == ":memory:":  # an in-memory db exists only on its own connection
             self._shared = self._open()
         self.conn.executescript(SCHEMA)
+        # An idea whose draft went out is 'published'. Until this was fixed nothing ever set that status, so every posted
+        # idea stayed 'drafted' and the idea generator's "recently published" list was always empty. Safe to repeat.
+        self.conn.execute("UPDATE ideas SET status='published' WHERE status='drafted' AND draft_id IN (SELECT draft_id FROM posts)")
+        self.conn.commit()
 
     def _open(self) -> sqlite3.Connection:
         c = sqlite3.connect(self._path, check_same_thread=False, timeout=30)
@@ -299,6 +303,24 @@ class Store:
         self.conn.commit()
         return int(cur.lastrowid)
 
+    def mark_idea_published(self, draft_id: int) -> None:
+        """The backlog idea this draft came from (if any) is now published."""
+        self.conn.execute("UPDATE ideas SET status='published' WHERE draft_id=?", (draft_id,))
+        self.conn.commit()
+
+    def posted_idea_titles(self, since_ts: float = 0.0) -> list[str]:
+        """Titles of the ideas that became posts, newest post first."""
+        return [r[0] for r in self.conn.execute(
+            "SELECT i.title FROM posts p JOIN ideas i ON i.draft_id=p.draft_id WHERE p.published_at>=? ORDER BY p.published_at DESC",
+            (since_ts,))]
+
+    def log_reading_near(self, post_id: int, ts: float, tolerance_s: float) -> sqlite3.Row | None:
+        """The stored live reading (hourly snapshot or on-demand pull) taken closest to `ts`, if one lies within the tolerance."""
+        return self.conn.execute(
+            "SELECT impressions, reactions, comments, reposts, captured_at FROM metrics_log "
+            "WHERE post_id=? AND source IN ('hourly','live') AND ABS(captured_at-?)<=? ORDER BY ABS(captured_at-?) LIMIT 1",
+            (post_id, ts, tolerance_s, ts)).fetchone()
+
     def posts_published_since(self, since_ts: float) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) c FROM posts WHERE published_at>=?", (since_ts,)
@@ -321,15 +343,19 @@ class Store:
         self.conn.commit()
 
     def save_metrics(
-        self, post_id: int, checkpoint: str, impressions: int, reactions: int, comments: int, reposts: int
+        self, post_id: int, checkpoint: str, impressions: int, reactions: int, comments: int, reposts: int,
+        captured_at: float | None = None,
     ) -> None:
-        self.log_metrics(post_id, "checkpoint", checkpoint, impressions, reactions, comments, reposts)
+        """Store a checkpoint. `captured_at` is given when the numbers are copied from a reading already in metrics_log
+        (then nothing is logged twice and the checkpoint keeps the time the reading was really taken)."""
+        if captured_at is None:
+            self.log_metrics(post_id, "checkpoint", checkpoint, impressions, reactions, comments, reposts)
         self.conn.execute(
             "INSERT INTO metrics(post_id,checkpoint,impressions,reactions,comments,reposts,captured_at) "
             "VALUES(?,?,?,?,?,?,?) ON CONFLICT(post_id,checkpoint) DO UPDATE SET "
             "impressions=excluded.impressions, reactions=excluded.reactions, "
             "comments=excluded.comments, reposts=excluded.reposts, captured_at=excluded.captured_at",
-            (post_id, checkpoint, impressions, reactions, comments, reposts, time.time()),
+            (post_id, checkpoint, impressions, reactions, comments, reposts, captured_at or time.time()),
         )
         self.conn.commit()
 
@@ -463,6 +489,11 @@ class Store:
             "m.impressions, m.reactions, m.comments, m.reposts FROM posts p "
             "JOIN metrics m ON m.post_id=p.id AND m.checkpoint='72h' ORDER BY p.published_at"
         ).fetchall()
+
+    def post_series(self) -> dict[int, str | None]:
+        """Backlog series each published post was drafted from (None for a post written without an idea)."""
+        return {r["post_id"]: r["series"] for r in self.conn.execute(
+            "SELECT p.id post_id, i.series series FROM posts p LEFT JOIN ideas i ON i.draft_id=p.draft_id")}
 
     def post_kinds(self) -> dict[int, str]:
         """'ipo' for posts drafted from an IPO idea, 'pillar' for everything else (work stories, BI tips)."""

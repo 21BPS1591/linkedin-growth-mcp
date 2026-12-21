@@ -18,7 +18,13 @@ HINTS: dict[str, list[tuple[str, str]]] = {
         ("F15", "Explain it as you would to a smart newcomer: plain words, one analogy, then the steps."),
         ("F17", "Show the same task done two ways that differ in one variable, then give the steps of the better way."),
     ],
-    "listicle": [("F12", "Give the reader permission to stop doing something, then list the few things worth keeping.")],
+    # Three shapes, rotated. The old single hint ("give the reader permission to stop ...") was copied word for word into 12
+    # posts, so none of these contains a sentence that can be lifted as is.
+    "listicle": [
+        ("F12", "Start from one habit the reader can safely drop, then list the few that earn their time. Phrase it your own way."),
+        ("F7", "Rank the points: put the one that matters most first and say in one line why it outranks the rest."),
+        ("F21", "Make each point a pair: what usually goes wrong, then what to do instead, in the same line."),
+    ],
     "question": [("F9", "Raise a gap in the first lines and pay it off by the third paragraph, then ask one narrow closing question.")],
     "case_study": [("F19", "Context, what was done, one number from the facts, and the one change you would make next time.")],
 }
@@ -29,4 +35,5 @@ def formula_hint(style: str, n_posts: int) -> str:
     if not opts:
         return ""
     fid, text = opts[n_posts % len(opts)]
-    return f"STRUCTURE HINT ({fid}, a suggestion only, never copy wording or change the opening): {text}\n"
+    return (f"STRUCTURE HINT ({fid}, a suggestion for the SHAPE only: never copy its wording into the post, and never let it "
+            f"change the opening): {text}\n")

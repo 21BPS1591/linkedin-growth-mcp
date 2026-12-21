@@ -214,6 +214,19 @@ def suggest_hooks(text: str, topic: str = "") -> dict[str, Any]:
 
 
 @mcp.tool
+def topic_mix() -> dict[str, Any]:
+    """The weekly topic mix the autopilot posts to (posts per 7 days per topic group) and the built-in default."""
+    return svc.topic_mix()
+
+
+@mcp.tool
+def set_topic_mix(mix: dict[str, float] | None = None) -> dict[str, Any]:
+    """Re-weight the weekly topic mix, e.g. {"career": 2, "fintech": 2, "tools": 1, "story": 0}. Groups left out keep their
+    default; an empty mix restores the defaults. Applies from the next post, no restart needed."""
+    return svc.set_topic_mix(mix)
+
+
+@mcp.tool
 def experiment_status() -> dict[str, Any]:
     """The format + posting-time trial (short vs long posts, 9/13/18 IST): locked until 2026-11-04, then runs by itself."""
     return svc.experiment_status()
@@ -398,13 +411,19 @@ class BearerAuth:
         await self.app(scope, receive, send)
 
 
+SCHEDULER_JOB_DEFAULTS = {"misfire_grace_time": 3600, "coalesce": True, "max_instances": 1}
+
+
 async def _serve_http(host: str, port: int) -> None:
     import uvicorn
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
     if not cfg.mcp_auth_token:
         raise SystemExit("MCP_AUTH_TOKEN must be set to run the HTTP transport")
-    sched = AsyncIOScheduler()
+    # misfire_grace_time: APScheduler drops a run that starts more than 1 second late by default. On a laptop that sleeps,
+    # or while a long cycle holds the worker, that silently skipped cycles ("Run time of job ... was missed" in server.log).
+    # A late run is now still carried out, and several missed runs of one job collapse into a single run.
+    sched = AsyncIOScheduler(job_defaults=SCHEDULER_JOB_DEFAULTS)
     sched.add_job(svc.refresh_metrics, "interval", hours=6, id="refresh_metrics")
 
     async def _tick():
@@ -412,13 +431,14 @@ async def _serve_http(host: str, port: int) -> None:
 
     from datetime import datetime, timedelta
 
-    # a cycle shortly after start-up (covers a late PC wake), hourly, and exactly at the daily posting hour
-    sched.add_job(_tick, "interval", minutes=60, id="autopilot", max_instances=1, coalesce=True,
-                  next_run_time=datetime.now() + timedelta(seconds=45))
-    sched.add_job(_tick, "cron", hour=cfg.post_hour, minute=0, id="autopilot_daily", max_instances=1, coalesce=True)
-    lead = cfg.post_hour * 60 - 30  # the draft window opens 30 minutes before the posting hour (autopilot.DRAFT_LEAD_MINUTES)
-    if lead >= 0:
-        sched.add_job(_tick, "cron", hour=lead // 60, minute=lead % 60, id="autopilot_lead", max_instances=1, coalesce=True)
+    # One cycle shortly after start-up (covers a late PC wake), then every hour ON the hour. The posting hour is decided at
+    # run time (kv "post_hours", set by the slot trial), so a cycle on every hour is what makes the post go out at 13:00
+    # sharp; the old "every 60 minutes from start-up" timer posted up to an hour late (13:10 to 14:00 in practice) and the
+    # extra daily job was tied to POST_HOUR in .env, which the trial no longer follows.
+    sched.add_job(_tick, "date", run_date=datetime.now() + timedelta(seconds=45), id="autopilot_start")
+    sched.add_job(_tick, "cron", minute=0, id="autopilot")
+    if cfg.ipo_posts:  # the IPO post is drafted and checked 30 minutes ahead (autopilot.DRAFT_LEAD_MINUTES)
+        sched.add_job(_tick, "cron", minute=30, id="autopilot_lead")
     async def _engage():
         await asyncio.to_thread(svc.autopilot.engage_if_due)
 

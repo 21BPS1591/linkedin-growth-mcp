@@ -16,8 +16,13 @@ POOL: dict[str, tuple[int, tuple[str, ...]]] = {
     "#DataEngineering": (2, ("pipeline", "etl", "warehouse", "sync")),
     "#Excel": (1, ("excel", "spreadsheet")),
     "#CareerGrowth": (0, ("career", "promotion", "interview", "job", "learned")),
-    "#Leadership": (0, ("lead", "team", "manager", "stakeholder")),
-    "#DataStorytelling": (2, ("story", "insight", "visual", "present")),
+    "#Leadership": (0, ("leader", "team lead", "manager", "stakeholder", "mentor")),
+    "#DataStorytelling": (2, ("storytell", "insight", "visual", "present")),
+    # the fintech / product-breakdown track (the owner's target roles)
+    "#Fintech": (1, ("fintech", "lending", "neobank", "rbi", "npci")),
+    "#Payments": (1, ("payment", "upi", "checkout", "merchant", "settlement", "autopay")),
+    "#ProductAnalytics": (2, ("funnel", "drop-off", "conversion", "retention", "product metric", "success rate")),
+    "#BusinessAnalyst": (0, ("business analyst", "requirement", "brd")),
 }
 _TAG = re.compile(r"(?<!\w)#\w+")
 
@@ -33,7 +38,9 @@ def pick_hashtags(text: str, limit: int = 4, stats: dict[str, tuple[int, float]]
     overall = sum(measured) / len(measured) if measured else 0
     scored = []
     for tag, (tier, words) in POOL.items():
-        hits = sum(low.count(w) for w in words)
+        # a keyword counts only at the start of a word: "lead" inside "misleading", "story" inside "history" and
+        # "sync" inside "async" used to tag posts with topics they never mentioned
+        hits = sum(len(re.findall(r"(?<![a-z])" + re.escape(w), low)) for w in words)
         if hits:
             n, avg = stats.get(tag, (0, 0.0))
             if n >= MIN_POSTS and overall:

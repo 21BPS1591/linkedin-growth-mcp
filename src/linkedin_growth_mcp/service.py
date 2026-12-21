@@ -13,7 +13,7 @@ from .config import Config
 from .linkedin import analytics, oauth, profile, publish
 from .linkedin.browser import LinkedInBrowser, LoginExpired
 from .store.db import Store
-from .strategy import formulas, ownvoice
+from .strategy import formulas, gates, ownvoice, topics
 from .strategy.bandit import StyleBandit
 from .strategy.hashtags import pick_hashtags
 from .strategy.ideas_seed import SEED_IDEAS
@@ -23,6 +23,10 @@ from .strategy.styles import arm_key
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 WEEK = 7 * 24 * 3600
 CHECKPOINTS = [("24h", 24), ("72h", 72), ("7d", 168)]
+# A checkpoint compares posts at the SAME age. An hourly reading this close to the due time is used as the checkpoint
+# (hours either side); only when the PC was off around that time is the page read late.
+CHECKPOINT_TOLERANCE_H = {"24h": 2, "72h": 6, "7d": 12}
+GROUP_BASELINE_MIN = 4  # a topic group needs this many measured posts before posts are scored against its own average
 DEFAULT_BASELINE_IMPRESSIONS = 500.0
 
 INTEREST_QUESTIONS = [
@@ -198,8 +202,20 @@ class Service:
             rows = [r for r in rows if r["post_id"] not in ipo_ids]
         impressions = [r["impressions"] for r in rows]
         baseline = mean(impressions) if impressions else DEFAULT_BASELINE_IMPRESSIONS
+        # Topic moves reach far more than style does (career posts ran about 50% above the rest over the first 36 posts), so a
+        # style used mostly on a strong topic looked better than it was. Each post is therefore scored against the average
+        # of its own topic group once that group has enough posts; until then against the account average.
+        series = self.store.post_series()
+        by_group: dict[str, list[int]] = {}
+        for r in rows:
+            by_group.setdefault(topics.GROUP_OF.get(series.get(r["post_id"]) or "", "other"), []).append(r["impressions"])
+
+        def base(r: Any) -> float:
+            own = by_group[topics.GROUP_OF.get(series.get(r["post_id"]) or "", "other")]
+            return mean(own) if len(own) >= GROUP_BASELINE_MIN else baseline
+
         scored = [
-            (r["style"], r["hook"], post_score(r["impressions"], r["reactions"], r["comments"], r["reposts"], baseline))
+            (r["style"], r["hook"], post_score(r["impressions"], r["reactions"], r["comments"], r["reposts"], base(r)))
             for r in rows
         ]
         return rows, scored, baseline
@@ -275,6 +291,10 @@ class Service:
         vb = ownvoice.voice_block(self.store.get_kv("voice_fingerprint") or {})
         if vb:
             extra["voice_block"] = vb
+        if idea is None or idea["series"] != "ipo":  # IPO posts share fixed labels by design; domain posts must not read as a template
+            avoid = gates.overused([p["text"] for p in posts])
+            if avoid["phrases"] or avoid["figures"]:
+                extra["avoid"] = {"phrases": gates.merge_phrases(avoid["phrases"]), "figures": avoid["figures"]}
         out = self.text.draft_post(prof, ints, style, hook, top_texts, recent_texts, idea_d, rules,
                                    no_placeholders=no_ph, **extra)
         draft_id = self.store.add_draft(style, hook, out["text"], out.get("image_prompt"))
@@ -488,9 +508,30 @@ class Service:
                     seen.add(own.lower())
         urn, url = publish.publish_post(self.cfg, d["text"], d["image_path"], ipo_series, tags)
         post_id = self.store.add_post(draft_id, urn, url)
+        self.store.mark_idea_published(draft_id)  # the idea leaves the backlog for good and counts as "already posted"
         if tags:
             self.store.add_post_tags(post_id, tags)
         return {"post_id": post_id, "urn": urn, "url": url}
+
+    def topic_mix(self) -> dict[str, Any]:
+        """The weekly topic mix in force (posts per 7 days per group) and the built-in default."""
+        return {"mix": topics.targets(self.store.get_kv("topic_targets")), "default": dict(topics.TARGET),
+                "note": "posts per 7 days; 5 weekdays are posted, so a total near 5 is used in full"}
+
+    def set_topic_mix(self, mix: dict[str, float] | None = None) -> dict[str, Any]:
+        """Re-weight the weekly mix (e.g. {"career": 2, "fintech": 2}). Groups left out keep their default; an empty mix
+        restores the defaults. Takes effect at the next post, no restart needed."""
+        clean: dict[str, float] = {}
+        for g, v in (mix or {}).items():
+            if g not in topics.TARGET or g == "ipo":
+                raise RuntimeError(f"unknown topic group '{g}': use one of {sorted(set(topics.TARGET) - {'ipo'})}")
+            v = float(v)
+            if not 0 <= v <= 7:
+                raise RuntimeError("posts per week must be between 0 and 7")
+            clean[g] = v
+        self.store.set_kv("topic_targets", clean)
+        self.store.add_log("topic_mix", "weekly mix set to " + ", ".join(f"{v:g} {g}" for g, v in topics.targets(clean).items() if g != "ipo"))
+        return self.topic_mix()
 
     def schedule_publish(self, draft_id: int, at: str) -> dict[str, Any]:
         """Publish this exact draft at a local date-time (ISO, e.g. 2026-11-04T18:07). The server does it, no session needed."""
@@ -523,8 +564,30 @@ class Service:
                     due.append((p["id"], name, p["urn"]))
         return due
 
+    def fill_checkpoints_from_log(self, now: float | None = None) -> list[dict[str, Any]]:
+        """Checkpoints that are due and already covered by a stored reading taken at the right age (no page load).
+
+        This keeps every post compared at the same age even when the checkpoint job runs late, and it is the only way a
+        post deleted on LinkedIn (kv 'ignored_posts') still gets its result: its page can no longer be read, but the
+        hourly readings taken while it was live are kept."""
+        now = now or time.time()
+        filled = []
+        for p in self.store.list_posts():
+            have = {r["checkpoint"] for r in self.store.conn.execute("SELECT checkpoint FROM metrics WHERE post_id=?", (p["id"],))}
+            for name, hours in CHECKPOINTS:
+                due_at = p["published_at"] + hours * 3600
+                if name in have or now < due_at:
+                    continue
+                r = self.store.log_reading_near(p["id"], due_at, CHECKPOINT_TOLERANCE_H[name] * 3600)
+                if r is None:
+                    continue
+                self.store.save_metrics(p["id"], name, r["impressions"], r["reactions"], r["comments"], r["reposts"],
+                                        captured_at=r["captured_at"])
+                filled.append({"post_id": p["id"], "checkpoint": name, "impressions": r["impressions"], "source": "stored reading"})
+        return filled
+
     async def refresh_metrics(self) -> dict[str, Any]:
-        done, failed = [], []
+        done, failed = self.fill_checkpoints_from_log(), []
         for post_id, cp, urn in self.due_checkpoints():
             try:
                 m = await analytics.scrape_post_metrics(self.browser, urn)
@@ -1125,7 +1188,11 @@ class Service:
                         kind = "ofs_seller_promoter" if "promoter" in (s.get("category") or "").lower() else "ofs_seller_other"
                         self.store.add_cg_investor(row["cg_id"], s["name"], kind, s["shares"], None, s.get("amount_cr"), src)
                     letter = cg.anchor_letter_url(html)
-                    if letter and not self.store.has_cg_investors(row["cg_id"], "anchor_"):
+                    # a letter that could not be read is not downloaded again for a week: the same few unreadable PDFs were
+                    # fetched and logged on every cycle (282 log lines in two weeks)
+                    unread = self.store.get_kv("anchor_letters_unparsed", {}) or {}
+                    skip_letter = time.time() - float(unread.get(letter or "", 0)) < 7 * 86400
+                    if letter and not skip_letter and not self.store.has_cg_investors(row["cg_id"], "anchor_"):
                         import httpx
 
                         res = cg.parse_anchor_letter(httpx.get(letter, headers=cg.UA, timeout=60, follow_redirects=True).content)
@@ -1136,7 +1203,9 @@ class Service:
                                                            "company letter to BSE/NSE via " + src)
                             report["anchors"].append(row["company"])
                         else:
-                            self.store.add_log("market_anchor_unparsed", f"{row['company']}: {res['reason']}")
+                            self.store.add_log("market_anchor_unparsed", f"{row['company']}: {res['reason']} (not retried for 7 days)")
+                            fresh = {u: t for u, t in unread.items() if time.time() - float(t) < 7 * 86400}
+                            self.store.set_kv("anchor_letters_unparsed", {**fresh, letter: time.time()})
                     peers = fetch(row["url"].replace("/ipo/", "/ipo-recommendation/", 1))
                     report["facts_added"] += self.store.add_cg_facts(row["cg_id"], cg.parse_tables(peers))
                     self.store.touch_cg_ipo(row["cg_id"])
@@ -1341,8 +1410,11 @@ class Service:
         out: dict[str, Any] = {"format_locked_until": ex.START_AFTER.isoformat(), "can_start": ex.can_start(today),
                                "what_is_tested": ex.CATALOG, "history": state["history"], "trial": trial}
         if trial:
-            kinds = self.store.post_kinds()
-            posts = [{"post_id": r["post_id"], "kind": kinds.get(r["post_id"], "pillar"), "impressions": r["impressions"],
+            # compared within the same topic group: in the first trial 8 of the 10 posts in the 13:00 arm were career
+            # posts (the strongest topic), and the slot's lead vanished once topic was held equal
+            series = self.store.post_series()
+            kinds = {pid: topics.GROUP_OF.get(s or "", "other") for pid, s in series.items()}
+            posts = [{"post_id": r["post_id"], "kind": kinds.get(r["post_id"], "other"), "impressions": r["impressions"],
                       "comments": r["comments"], "day": datetime.fromtimestamp(r["published_at"]).date().isoformat()}
                      for r in self.store.post_metrics_72h() if r["post_id"] >= trial["first_post_id"]]
             out["evaluation"] = ex.analyze(trial, posts)

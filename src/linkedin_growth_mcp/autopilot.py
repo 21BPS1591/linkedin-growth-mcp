@@ -37,6 +37,12 @@ UNLOCK_MIN_POSTS = 5  # measured posts of the current set needed before the next
 UNLOCK_FALLBACK_BAR = 0.5  # used only until there are measured posts from before the current test to set the bar
 UNLOCK_BAR_RANGE = (0.4, 0.7)  # the learned bar is kept inside this range so one outlier cannot freeze or open the rollout
 DONE = ("shadow_pass", "published")
+HOURLY_GATE_S = 3300  # "at most once an hour" for jobs inside the cycle. The cycle itself fires on the hour, a few seconds
+#                       early or late, so a gate of exactly 3600 s skipped every other hour.
+PILLAR_TRIES_PER_DAY = 3  # the day's post is attempted again (next cycle) when Gemini or the network failed, up to this often
+EARLY_COMMENT_HOURS = 4   # a new post gets most of its reach in its first hours: comments are checked every cycle in that window
+TRANSIENT = re.compile(r"\b(429|500|502|503|504)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|INTERNAL|overloaded|"
+                       r"timed? ?out|temporarily|connection|getaddrinfo|network", re.IGNORECASE)
 
 BRIEFS = {
     "compare": (
@@ -286,8 +292,9 @@ class Autopilot:
             return None
         week_start = time.time() - 7 * 86400
         marks = ",".join("?" * len(self._done()))
-        recent = self.store.conn.execute(
-            f"SELECT COUNT(*) c FROM autopilot_log WHERE action IN ({marks}) AND ts>=?", (*self._done(), week_start)).fetchone()["c"]
+        recent = self.store.conn.execute(  # IPO posts only: the weekday work posts must not use up the IPO allowance
+            f"SELECT COUNT(*) c FROM autopilot_log WHERE action IN ({marks}) AND ts>=? AND ipo_id IS NOT NULL",
+            (*self._done(), week_start)).fetchone()["c"]
         if recent >= self.cfg.ipo_max_per_week:
             return None  # quality over quantity: the cap for this week is used, the day goes to a non-IPO post
         # only IPOs good enough to write about; the best one first (closing soonest breaks ties)
@@ -516,6 +523,11 @@ class Autopilot:
 
         decisions: list[str] = []
         try:
+            # first from readings already stored at the right age (also the only source for a post deleted on LinkedIn)
+            self.svc.fill_checkpoints_from_log()
+        except Exception as e:
+            self.store.add_log("metrics_error", str(e)[:300])
+        try:
             if self.svc.due_checkpoints():
                 res = asyncio.run(self.svc.refresh_metrics())
                 if res.get("failed"):  # a silent failure would starve the learning loop of its data
@@ -540,7 +552,8 @@ class Autopilot:
             avg = sum(scores) / len(scores) if scores else score
             verdict = "above" if score >= avg else "below"
             rank = StyleBandit.from_history(scored).ranking()
-            top = ", ".join(f"{k} ({m:.2f})" for k, m, _ in [x for x in rank if x[0] in IPO_ARMS][:3])
+            in_use = (IPO_ARMS | PILLAR_ARMS) if self.cfg.ipo_posts else PILLAR_ARMS  # only arms the next posts can draw
+            top = ", ".join(f"{k} ({m:.2f})" for k, m, _ in [x for x in rank if x[0] in in_use][:3])
             text = (f"post {r['pid']} [{r['style']}/{r['hook']}]: {r['impressions']} impressions, {external_reactions(r['reactions'])} reactions from others, "
                     f"{r['comments']} comments, {r['reposts']} reposts -> score {score:.2f}, {verdict} the running average "
                     f"{avg:.2f}. Next posts favour: {top}")
@@ -706,7 +719,7 @@ class Autopilot:
                 self.store.add_log("sync_error", str(e))
                 out["sync_error"] = str(e)
         try:  # hourly: append every young post's live analytics + audience, and note whether the saved login still works
-            if time.time() - self.store.get_kv("last_analytics_snapshot", 0) >= 3600:
+            if time.time() - self.store.get_kv("last_analytics_snapshot", 0) >= HOURLY_GATE_S:
                 self.store.set_kv("last_analytics_snapshot", time.time())
                 snap = asyncio.run(self.svc.snapshot_analytics())
                 out["analytics_snapshot"] = {"saved": len(snap["saved"]), "failed": len(snap["failed"])}
@@ -719,7 +732,7 @@ class Autopilot:
         except Exception as e:
             self.store.add_log("analytics_snapshot_error", str(e)[:200])
         try:  # market-wide IPO data (chittorgarh): plain HTTP, no Gemini; hourly at most
-            if self.cfg.market_sync and time.time() - self.store.get_kv("last_market_sync", 0) >= 3600:
+            if self.cfg.market_sync and time.time() - self.store.get_kv("last_market_sync", 0) >= HOURLY_GATE_S:
                 self.store.set_kv("last_market_sync", time.time())
                 out["market"] = self.svc.sync_market()
         except Exception as e:
@@ -943,6 +956,13 @@ class Autopilot:
         history = st.get_kv("engage_done", []) or []
         done = {h["key"] for h in history}
         week_ago = time.time() - engage.AUTHOR_COOLDOWN_DAYS * 86400
+        # a post whose drafted comment was turned down twice is left alone: drafting for it again every 10 minutes only
+        # spent requests (48 sessions in two weeks drafted and posted nothing)
+        turned_down = {k: v for k, v in (st.get_kv("engage_turned_down", {}) or {}).items() if v[1] > week_ago}
+        done |= {k for k, v in turned_down.items() if v[0] >= 2}
+        # searches that had nothing new to comment on rest for a few hours; the session uses other keywords meanwhile
+        rest_from = time.time() - engage.KEYWORD_REST_HOURS * 3600
+        resting = {k: t for k, t in (st.get_kv("engage_kw_empty", {}) or {}).items() if t > rest_from}
         recent_authors = {h["author"].strip().lower() for h in history if h["ts"] > week_ago and h.get("ok")}
         recent_texts = [h["text"] for h in history[-40:] if h.get("ok")]
         banned = st.get_kv("banned_terms", []) or []
@@ -951,13 +971,19 @@ class Autopilot:
         n = min(left, cfg.engage_per_run)
         runs_today = int(st.get_kv(f"engage_runs_{today}", 0))
         st.set_kv(f"engage_runs_{today}", runs_today + 1)
-        keywords = engage.keywords_for(date.today().toordinal(), runs_today)
+        keywords = engage.keywords_for(date.today().toordinal(), runs_today, skip=set(resting))
         voice = json.dumps((st.get_kv("voice_fingerprint", {}) or {}).get("notes", ""))
+
+        def turn_down(c: dict[str, Any]) -> None:
+            n_before = turned_down.get(c["key"], [0, 0])[0]
+            turned_down[c["key"]] = [n_before + 1, time.time()]
+            st.set_kv("engage_turned_down", turned_down)
 
         def choose(cands: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
             used = [h.get("shape", "") for h in history[-len(commenting.SHAPES):] if h.get("ok")]
             shapes = commenting.pick_shapes(len(cands), used)
-            prompt = commenting.build_prompt(cands, (st.get_kv("story_bank", "") or ""), voice, n + 1, shapes, recent_texts)
+            # two spare comments: if a post's comment box turns out to be closed, the session posts on the next one
+            prompt = commenting.build_prompt(cands, (st.get_kv("story_bank", "") or ""), voice, n + 2, shapes, recent_texts)
             raw = self.svc.text._json(prompt)  # content key, stronger model: this is the account's public voice
             drafted = []
             for it in (raw.get("comments") or []):
@@ -968,6 +994,7 @@ class Autopilot:
                 why = engage.comment_problems(text, banned, recent_texts, c["text"])
                 if why:
                     st.add_log("engage_rejected", f"{c['author']}: {'; '.join(why)}: {text[:120]}", step="engage")
+                    turn_down(c)
                     continue
                 c["shape"] = shapes[int(it["i"]) % len(shapes)]
                 drafted.append((int(it["i"]), c, text))
@@ -987,6 +1014,7 @@ class Autopilot:
                     plan.append((c, text))
                 else:
                     st.add_log("engage_rejected", f"{c['author']}: editor said no ({(v or {}).get('reason', 'no verdict')}): {text[:120]}", step="engage")
+                    turn_down(c)
             return plan
 
         def on_posted(c: dict[str, Any], text: str, ok: bool) -> None:
@@ -998,7 +1026,7 @@ class Autopilot:
                 st.bump_usage("engage_comment", cfg.engage_daily_cap)
                 st.add_log("engage_comment", f"{c['author']} ({c['reactions']} reactions): {text}", step="engage")
             else:
-                st.add_log("engage_failed", f"could not post on {c['author']}'s post", step="engage")
+                st.add_log("engage_failed", f"could not post on {c['author']}'s post (it is not tried again)", step="engage")
 
         try:
             res = asyncio.run(engage.run_session(self.svc.browser, keywords, choose, owner, done, recent_authors, banned, n,
@@ -1007,8 +1035,17 @@ class Autopilot:
             self._alert("session_expired", "LinkedIn browser login expired", str(e))
             return {"action": "login_expired"}
         if not dry_run:
+            for kw, fit in (res.get("by_kw") or {}).items():   # nothing new under this search: let it rest
+                if fit == 0:
+                    resting[kw] = time.time()
+            st.set_kv("engage_kw_empty", resting)
+            why_not = ""
+            if not res["posted"]:  # say what the posts seen were turned down for, most common first
+                skipped = sorted(((n, w) for w, n in (res.get("funnel") or {}).items() if w != "fit"), reverse=True)[:4]
+                why_not = "; not used: " + ", ".join(f"{n} {w}" for n, w in skipped) if skipped else ""
             st.add_log("engage_run", f"'{res['keyword']}': {res['seen']} posts seen, {res['candidates']} fit, {res['planned']} drafted, "
-                       f"{res['posted']} posted, {res['failed']} failed" + (f" ({res['error']})" if res.get("error") else ""), step="engage")
+                       f"{res['posted']} posted, {res['failed']} failed" + (f" ({res['error']})" if res.get("error") else "") + why_not,
+                       step="engage")
             if res["failed"] and not res["posted"]:  # never stops: the next attempt follows in 10 minutes; one alert a day so a broken page is noticed
                 self._alert("engage_failing", "Comment automation is failing to post", "It keeps retrying every 10 minutes; see engage_run in the log.")
         return res
@@ -1157,7 +1194,10 @@ class Autopilot:
             return None
         p = max(posts, key=lambda r: r["published_at"])
         key = f"comments_checked_{p['id']}"
-        if time.time() - float(self.store.get_kv(key, 0)) < self.cfg.comment_check_minutes * 60:
+        gap = self.cfg.comment_check_minutes * 60
+        if time.time() - p["published_at"] <= EARLY_COMMENT_HOURS * 3600:
+            gap = min(gap, HOURLY_GATE_S)  # about half of a post's 7-day reach arrives in its first two hours
+        if time.time() - float(self.store.get_kv(key, 0)) < gap:
             return None
         self.store.set_kv(key, time.time())
         before = self.store.latest_conversation(p["id"])
@@ -1270,7 +1310,16 @@ class Autopilot:
                 by_group.setdefault(g, []).append(post_score(r["impressions"], r["reactions"], r["comments"], r["reposts"], base))
         perf = {g: sum(v) / len(v) for g, v in by_group.items() if v}
         days_since = {g: (now - t) / 86400 for g, t in last.items()}
-        return topics.rank_groups(counts, perf, days_since, set(self.allowed_pillars()))
+        return topics.rank_groups(counts, perf, days_since, set(self.allowed_pillars()),
+                                  target=topics.targets(self.store.get_kv("topic_targets")))
+
+    def fresh_backlog(self, series: set[str] | tuple[str, ...] | None = None) -> list[Any]:
+        """Backlog ideas that may be posted now: in an allowed series and not a repeat of a title posted in the last
+        topics.REPEAT_DAYS days. A repeat stays in the backlog and becomes eligible again later; it is never deleted."""
+        allowed = set(series) if series is not None else set(self.allowed_pillars())
+        posted = self.store.posted_idea_titles(time.time() - topics.REPEAT_DAYS * 86400)
+        return [i for i in self.store.list_ideas(status="backlog")
+                if i["series"] in allowed and not topics.repeat_of(i["title"], posted)]
 
     def _recent_post_lines(self, n: int = 6) -> list[str]:
         """The last n published posts: opening line plus latest impressions / reactions / comments / reposts."""
@@ -1299,7 +1348,7 @@ class Autopilot:
         want = [x for x in research.SERIES if x in self.allowed_pillars()]
         if not want or not self.cfg.key_for("research"):  # the paid research key is the only one that can use Google Search
             return 0
-        have = [i for i in st.list_ideas(status="backlog") if i["series"] in research.SERIES]
+        have = self.fresh_backlog(set(research.SERIES))
         today = date.today().isoformat()
         if not force and (len(have) >= 3 or st.get_kv("fintech_research_day", "") == today):
             return 0
@@ -1342,7 +1391,7 @@ class Autopilot:
         owner's story bank, audience and results. One call on the insights key; every idea is validated and deduplicated."""
         week = date.today().strftime("%G-W%V")
         allowed = set(self.allowed_pillars()) - {"fintech", "product_breakdown"}  # those come from research_fintech_if_due, with sourced facts
-        backlog = [i for i in self.store.list_ideas(status="backlog") if i["series"] in allowed]
+        backlog = self.fresh_backlog(allowed)  # ideas that repeat a recent post do not count as stock
         if self.store.get_kv("autofill_week", "") == week and len(backlog) >= 3:
             return 0
         if not self._key_ready("insights"):
@@ -1351,7 +1400,8 @@ class Autopilot:
         bank = (self.store.get_kv("story_bank", "") or "").strip()
         ints = self.store.get_kv("interests") or {}
         titles = {i["title"] for i in self.store.list_ideas()}
-        recent = [i["title"] for i in self.store.list_ideas(status="published")][-20:]
+        posted = self.store.posted_idea_titles()  # newest first
+        queued = [i["title"] for i in self.store.list_ideas(status="backlog")]
         prompt = (
             "Propose 6 to 8 LinkedIn post ideas for this analyst. Audience priority: (1) recruiters, hiring managers and analyst "
             "peers; (2) college students and freshers wanting analyst jobs. Series allowed: "
@@ -1368,8 +1418,8 @@ class Autopilot:
         ) + "\n\n" + "\n".join([
             f"AUDIENCE/GOAL: {ints.get('audience', '')} | {ints.get('goal', '')}",
             f"TOPICS: {ints.get('topics', '')}",
-            f"ALREADY POSTED OR QUEUED (do not repeat): {sorted(titles)[:40]}",
-            f"RECENT: {recent}",
+            f"ALREADY POSTED, newest first (do not repeat any of these topics, even reworded): {posted[:80]}",
+            f"ALREADY QUEUED (do not repeat): {queued[:60]}",
             "",
             "YOUR LAST POSTS WITH RESULTS (learn what landed; avoid repeating their angle; do not copy numbers from here):",
             *self._recent_post_lines(6),
@@ -1411,22 +1461,44 @@ class Autopilot:
             except Exception as e:
                 self.store.add_log("autofill_error", f"{fill.__name__}: {str(e)[:200]}")
         order = self.topic_order()
-        ideas = sorted((i for i in self.store.list_ideas(status="backlog") if i["series"] in self.allowed_pillars()),
+        ideas = sorted(self.fresh_backlog(),  # an idea that repeats a recently posted title waits; it is not picked today
                        key=lambda i: (order.index(topics.GROUP_OF.get(i["series"], "")) if topics.GROUP_OF.get(i["series"]) in order else 99,
                                       i["priority"], i["id"]))
         if not ideas:
             return {"action": "skipped", "why": "no ideas left in the allowed topics"}
         if not self.token_ready():
             return {"action": "needs_reauth", "company": "Pillar post"}
-        self.store.set_kv("pillar_drafted", today.isoformat())  # one attempt per day, success or not, so a failure cannot burn the quota hourly
+        self.store.set_kv("pillar_drafted", today.isoformat())  # a finished attempt, passed or blocked, is the day's only one
         idea = ideas[0]
+        try:
+            return self._pillar_attempt(idea)
+        except Exception as e:
+            # Gemini or the network failed part-way (a 503 once cost a whole day's post). The idea goes back to the backlog
+            # and the next cycle tries again, at most PILLAR_TRIES_PER_DAY times a day so a real outage cannot burn the quota.
+            self.store.conn.execute(
+                "UPDATE ideas SET status='backlog', draft_id=NULL WHERE id=? AND status='drafted' "
+                "AND (draft_id IS NULL OR draft_id NOT IN (SELECT draft_id FROM posts))", (idea["id"],))
+            self.store.conn.commit()
+            tries = self.store.get_kv("pillar_tries", {}) or {}
+            n = (tries.get("n", 0) if tries.get("day") == today.isoformat() else 0) + 1
+            self.store.set_kv("pillar_tries", {"day": today.isoformat(), "n": n})
+            if TRANSIENT.search(str(e)) and n < PILLAR_TRIES_PER_DAY:
+                self.store.set_kv("pillar_drafted", "")
+                self.store.add_log("pillar_retry", f"attempt {n} failed ({str(e)[:160]}); trying again next cycle", step="pillar")
+                return {"action": "retry", "company": "Pillar post", "why": str(e)[:160]}
+            raise
+
+    def _pillar_attempt(self, idea: Any) -> dict[str, Any]:
+        """Draft, gate, edit and publish one backlog idea. Raises when Gemini or LinkedIn cannot be reached."""
         reasons: list[str] = []
         draft = None
         best: tuple[float, dict[str, Any], int] | None = None
         lint_used = False  # the soft rules (line length, closing question) earn one rewrite per day, never a block
         outside = idea["series"] in ("fintech", "product_breakdown")  # public-information analysis: no confession hook, no invented 'I' stories
         arms = {a for a in PILLAR_ARMS if not a.endswith("|confession")} if outside else PILLAR_ARMS
-        for _ in range(MAX_BLOCKED_ATTEMPTS):
+        # every published post, oldest first (post_texts() would leave out yesterday's post until its first checkpoint)
+        recent_texts = [p["text"] for p in self.store.list_posts()]
+        for attempt in range(MAX_BLOCKED_ATTEMPTS):
             cand = self.svc.propose_post(idea["id"], arms=arms, hints=reasons or None)
             tidy = polish(cand["text"])
             if tidy != cand["text"]:
@@ -1434,9 +1506,13 @@ class Autopilot:
                 cand["text"] = tidy
             reasons = gates.check_general(cand["text"], self.store.get_kv("banned_terms", []) or [], self.svc.idea_facts(idea),
                                          recent_openers=self.store.recent_openers(gates.RECENT_OPENERS),
-                                         outside_analyst=outside)
+                                         outside_analyst=outside, recent_texts=recent_texts)
+            if reasons and attempt == MAX_BLOCKED_ATTEMPTS - 1 and all(r.startswith("reuses wording") for r in reasons):
+                # last attempt and the only fault left is a repeated phrase: publish rather than lose the day's post
+                self.store.add_log("recycled_accepted", "; ".join(reasons)[:300], step="pillar", draft_id=cand["draft_id"])
+                reasons = []
             if not reasons and not lint_used:
-                soft = gates.lint_general(cand["text"])
+                soft = gates.lint_general(cand["text"]) + gates.recycled_figures_hint(cand["text"], recent_texts)
                 if soft:
                     lint_used = True
                     reasons = soft
@@ -1458,6 +1534,8 @@ class Autopilot:
             draft = best[1]
         if draft is None:
             self.store.add_log("blocked", f"{idea['title']}: " + "; ".join(reasons), step="pillar")
+            # back to the backlog, one step lower, so it is not stranded as 'drafted' and another idea goes first tomorrow
+            self.store.update_idea(idea["id"], status="backlog", draft_id=None, priority=idea["priority"] + 1)
             return {"action": "blocked", "company": "Pillar post", "reasons": reasons}
         try:
             res = self.svc.approve_and_publish(draft["draft_id"], True)
@@ -1465,6 +1543,8 @@ class Autopilot:
             self.store.add_log("error", str(e), step="pillar", draft_id=draft["draft_id"])
             return {"action": "error", "company": "Pillar post", "error": str(e)}
         self.store.add_log("published", res.get("url") or "", step="pillar", draft_id=draft["draft_id"])
+        # about half of a post's reach arrives in its first two hours: tell the owner it is live so early comments get a reply
+        self._alert("post_live", "Your LinkedIn post is live", "Comments in the first hours matter most. Reply to them as they come in.")
         return {"action": "published", "company": "Pillar post", **res}
 
     def run_weekly(self, today: date | None = None) -> dict[str, Any] | None:

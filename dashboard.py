@@ -93,7 +93,7 @@ def collect() -> dict:
         add("ok" if mode == "live" else "warn", "Autonomy mode", str(mode))
 
         ipo_on = cfg.ipo_posts
-        add("ok", "Posting scope", describe.scope(cfg))
+        add("ok", "Posting scope", describe.scope(cfg, kv(c, "topic_targets")))
 
         exps = kv(c, "experiments") or {}
         trial, fmt, slot = exps.get("trial"), kv(c, "format_mode") or "long", kv(c, "post_hours")
@@ -222,7 +222,7 @@ def collect() -> dict:
             + ("" if ipo_on else "AND series!='ipo' ")
             + "ORDER BY status='dropped', priority, id LIMIT 60").fetchall()
         jobs = describe.jobs(cfg, post_hour)
-        rules = describe.posting_rules(cfg)
+        rules = describe.posting_rules(cfg, kv(c, "topic_targets"))
         dbsize = (ROOT / "data" / "growth.db").stat().st_size / 1e6
     finally:
         c.close()
